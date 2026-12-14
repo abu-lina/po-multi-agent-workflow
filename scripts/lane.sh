@@ -69,8 +69,8 @@ _lane_check_main() {
     printf 'no local main branch; run "git checkout main" once to create it\n' >&2
     return 1
   fi
-  unpushed="$(git log --oneline origin/main..main)" || return 1
-  behind="$(git log --oneline main..origin/main)" || return 1
+  unpushed="$(git log --oneline refs/remotes/origin/main..refs/heads/main)" || return 1
+  behind="$(git log --oneline refs/heads/main..refs/remotes/origin/main)" || return 1
   if [[ -n "$unpushed" && -n "$behind" ]]; then
     printf 'local main and origin/main have diverged; resolve manually before starting a lane\n' >&2
     return 1
@@ -80,11 +80,26 @@ _lane_check_main() {
     n="$(printf '%s\n' "$behind" | wc -l | tr -d ' ')"
     # update-ref on the checked-out branch moves HEAD but leaves index and files stale (#67).
     if [[ "$(git symbolic-ref -q --short HEAD)" == main ]]; then
-      git merge -q --ff-only origin/main
+      # merge silently overwrites an ignored local file at a path origin/main starts tracking.
+      local top f clobbered=""
+      top="$(git rev-parse --show-toplevel)" || return 1
+      while IFS= read -r -d '' f; do
+        [[ -e "$top/$f" || -L "$top/$f" ]] && clobbered+="  $f"$'\n'
+      done < <(git -C "$top" diff -z --name-only --diff-filter=A HEAD refs/remotes/origin/main |
+        git -C "$top" check-ignore -z --stdin)
+      if [[ -n "$clobbered" ]]; then
+        printf 'origin/main adds files you have locally as ignored files; move them aside before starting a lane:\n%s' "$clobbered" >&2
+        return 1
+      fi
+      git merge -q --ff-only refs/remotes/origin/main ||
+        { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
     else
       # Unlike update-ref, fetch refuses when main is checked out in another worktree.
-      git fetch -q . origin/main:main
-    fi || { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
+      git fetch -q . refs/remotes/origin/main:refs/heads/main || {
+        printf 'could not fast-forward local main to origin/main; if main is checked out in another worktree, update it there\n' >&2
+        return 1
+      }
+    fi
     printf 'fast-forwarded local main by %s commit(s)\n' "$n"
     return 0
   fi

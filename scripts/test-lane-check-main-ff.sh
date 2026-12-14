@@ -10,31 +10,46 @@ PASS=0
 FAIL=0
 check() { if [[ "$2" == 1 ]]; then echo "PASS: $1"; PASS=$((PASS + 1)); else echo "FAIL: $1"; FAIL=$((FAIL + 1)); fi; }
 yes_if() { if "$@"; then echo 1; else echo 0; fi; }
+setup_failed() { echo "SETUP FAILED: $1" >&2; exit 1; }
 
-local_dir="" origin_dir=""
-trap 'rm -rf "$local_dir" "$origin_dir"' EXIT
+# Independent of the machine's git config: fixed identity, no global or system config.
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+local_dir="" origin_dir="" wt_parent=""
+trap 'rm -rf "$local_dir" "$origin_dir" "$wt_parent"' EXIT
 
 # Clone with main checked out, then push a commit that changes a file and drop it
 # locally, so local main is one commit behind origin/main with a real content diff.
+# With "ignored", commit one ignores secret.env and commit two force-adds it.
 make_behind_repo() {
   rm -rf "$local_dir" "$origin_dir"
   origin_dir="$(mktemp -d)"
   local_dir="$(mktemp -d)"
-  git -c init.defaultBranch=main init -q --bare "$origin_dir"
-  git clone -q "$origin_dir" "$local_dir" 2>/dev/null
   (
-    cd "$local_dir" || exit 1
+    set -e
+    git -c init.defaultBranch=main init -q --bare "$origin_dir"
+    git clone -q "$origin_dir" "$local_dir" 2>/dev/null
+    cd "$local_dir"
     git checkout -q -B main
-    echo v1 > file.txt && git add file.txt && git commit -q -m one
+    echo v1 > file.txt
+    echo secret.env > .gitignore
+    git add file.txt .gitignore && git commit -q -m one
     git push -q -u origin main
-    echo v2 > file.txt && git commit -q -am two && git push -q origin main
+    echo v2 > file.txt
+    [[ "${1:-}" == ignored ]] && { echo upstream > secret.env; git add -f secret.env; }
+    git commit -q -am two && git push -q origin main
     git reset -q --hard HEAD~1
-  )
+    [[ "$(git rev-parse --abbrev-ref HEAD)" == main ]]
+  ) || setup_failed "make_behind_repo $*"
 }
 
 run_check() {
   (cd "$local_dir" && bash -c 'source "$1"; _lane_check_main' _ "$LANE_SH" 2>&1)
 }
+
+origin_sha() { git -C "$local_dir" rev-parse refs/remotes/origin/main; }
 
 # AC1: clean main behind origin/main -> git status --short empty, files match origin/main
 make_behind_repo
@@ -45,7 +60,7 @@ check "clean behind main: git status --short is empty afterwards" \
 check "clean behind main: working files match origin/main" \
   "$(yes_if [ "$(cat "$local_dir/file.txt")" = v2 ])"
 check "clean behind main: HEAD equals origin/main" \
-  "$(yes_if [ "$(git -C "$local_dir" rev-parse HEAD)" = "$(git -C "$local_dir" rev-parse origin/main)" ])"
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse HEAD)" = "$(origin_sha)" ])"
 
 # AC2: behind with uncommitted changes -> still refuses with a clear message
 make_behind_repo
@@ -58,31 +73,63 @@ check "dirty behind main: local edit kept" "$(yes_if [ "$(cat "$local_dir/file.t
 
 # AC3: diverged -> still refuses, main unchanged
 make_behind_repo
-(cd "$local_dir" && echo other > other.txt && git add other.txt && git commit -q -m local-only)
+(cd "$local_dir" && echo other > other.txt && git add other.txt && git commit -q -m local-only) ||
+  setup_failed "diverged commit"
 before="$(git -C "$local_dir" rev-parse main)"
 out="$(run_check)"; rc=$?
 check "diverged main: refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "diverged main: message says diverged" "$(yes_if grep -q 'diverged' <<<"$out")"
 check "diverged main: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
 
+# Edge: origin/main starts tracking a path that exists locally as an ignored file ->
+# refuses, names the file, keeps its content and main
+make_behind_repo ignored
+echo local-secret > "$local_dir/secret.env"
+before="$(git -C "$local_dir" rev-parse main)"
+out="$(run_check)"; rc=$?
+check "ignored file clobber: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "ignored file clobber: message names the file" "$(yes_if grep -q 'secret.env' <<<"$out")"
+check "ignored file clobber: local content kept" "$(yes_if [ "$(cat "$local_dir/secret.env")" = local-secret ])"
+check "ignored file clobber: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: same commits but no local ignored file -> fast-forwards normally
+make_behind_repo ignored
+run_check >/dev/null; rc=$?
+check "ignored path absent locally: succeeds" "$(yes_if [ "$rc" -eq 0 ])"
+check "ignored path absent locally: file from origin/main present" \
+  "$(yes_if [ "$(cat "$local_dir/secret.env")" = upstream ])"
+
 # Edge: checkout on another branch, main checked out nowhere -> main still fast-forwards
 make_behind_repo
-git -C "$local_dir" checkout -q -b other
+git -C "$local_dir" checkout -q -b other || setup_failed "checkout other"
 run_check >/dev/null; rc=$?
 check "main not checked out: succeeds" "$(yes_if [ "$rc" -eq 0 ])"
 check "main not checked out: main equals origin/main" \
-  "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$(git -C "$local_dir" rev-parse origin/main)" ])"
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$(origin_sha)" ])"
+
+# Edge: detached HEAD -> main fast-forwards, checkout untouched and clean
+make_behind_repo
+git -C "$local_dir" checkout -q --detach || setup_failed "detach HEAD"
+head_before="$(git -C "$local_dir" rev-parse HEAD)"
+run_check >/dev/null; rc=$?
+check "detached HEAD: succeeds" "$(yes_if [ "$rc" -eq 0 ])"
+check "detached HEAD: main equals origin/main" \
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$(origin_sha)" ])"
+check "detached HEAD: HEAD unchanged and checkout clean" \
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse HEAD)" = "$head_before" ] && [ -z "$(git -C "$local_dir" status --short)" ])"
 
 # Edge: checkout on another branch while main is checked out in a linked worktree ->
-# refuses instead of moving main under that worktree's index and files
+# refuses with a hint instead of moving main under that worktree's index and files
 make_behind_repo
-wt_dir="$(mktemp -d)/wt"
-git -C "$local_dir" checkout -q -b other
-git -C "$local_dir" worktree add -q "$wt_dir" main
+wt_parent="$(mktemp -d)"
+git -C "$local_dir" checkout -q -b other || setup_failed "checkout other"
+git -C "$local_dir" worktree add -q "$wt_parent/wt" main || setup_failed "worktree add"
 out="$(run_check)"; rc=$?
 check "main in linked worktree: refuses" "$(yes_if [ "$rc" -ne 0 ])"
-check "main in linked worktree: worktree left clean" "$(yes_if [ -z "$(git -C "$wt_dir" status --short)" ])"
-rm -rf "$(dirname "$wt_dir")"
+check "main in linked worktree: message says main is checked out in another worktree" \
+  "$(yes_if grep -q 'main is checked out in another worktree' <<<"$out")"
+check "main in linked worktree: worktree left clean" \
+  "$(yes_if [ -z "$(git -C "$wt_parent/wt" status --short)" ])"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
