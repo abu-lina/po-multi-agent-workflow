@@ -69,8 +69,8 @@ _lane_check_main() {
     printf 'no local main branch; run "git checkout main" once to create it\n' >&2
     return 1
   fi
-  unpushed="$(git log --oneline origin/main..main)" || return 1
-  behind="$(git log --oneline main..origin/main)" || return 1
+  unpushed="$(git log --oneline refs/remotes/origin/main..refs/heads/main)" || return 1
+  behind="$(git log --oneline refs/heads/main..refs/remotes/origin/main)" || return 1
   if [[ -n "$unpushed" && -n "$behind" ]]; then
     printf 'local main and origin/main have diverged; resolve manually before starting a lane\n' >&2
     return 1
@@ -78,8 +78,34 @@ _lane_check_main() {
   if [[ -n "$behind" ]]; then
     local n
     n="$(printf '%s\n' "$behind" | wc -l | tr -d ' ')"
-    git update-ref refs/heads/main origin/main ||
-      { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
+    # update-ref on the checked-out branch moves HEAD but leaves index and files stale (#67).
+    if [[ "$(git symbolic-ref -q --short HEAD)" == main ]]; then
+      # merge silently overwrites an ignored local file at a path origin/main starts tracking.
+      # --no-renames: a rename onto the path must count as an add. Fails closed on git errors;
+      # check-ignore exits 1 when nothing matches.
+      local top clobbered
+      top="$(git rev-parse --show-toplevel)" || return 1
+      clobbered="$(
+        set -o pipefail
+        git -C "$top" diff -z --no-renames --name-only --diff-filter=A HEAD refs/remotes/origin/main |
+          { git -C "$top" check-ignore -z --stdin; (( $? <= 1 )); } |
+          while IFS= read -r -d '' f; do
+            if [[ -e "$top/$f" || -L "$top/$f" ]]; then printf '  %s\n' "$f"; fi
+          done
+      )" || { printf 'could not check incoming files against local ignored files; not fast-forwarding\n' >&2; return 1; }
+      if [[ -n "$clobbered" ]]; then
+        printf 'origin/main adds files you have locally as ignored files; move them aside before starting a lane:\n%s\n' "$clobbered" >&2
+        return 1
+      fi
+      git merge -q --ff-only refs/remotes/origin/main ||
+        { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
+    else
+      # Unlike update-ref, fetch refuses when main is checked out in another worktree.
+      git fetch -q . refs/remotes/origin/main:refs/heads/main || {
+        printf 'could not fast-forward local main to origin/main; if main is checked out in another worktree, update it there\n' >&2
+        return 1
+      }
+    fi
     printf 'fast-forwarded local main by %s commit(s)\n' "$n"
     return 0
   fi
