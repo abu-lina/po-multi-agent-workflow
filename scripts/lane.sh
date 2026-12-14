@@ -45,18 +45,17 @@ _lane_check_main() {
   # Block dirty checkouts and ensure local main is in sync with origin/main.
   local git_dir unpushed behind
   git_dir="$(git rev-parse --git-dir)" || return 1
-  for stale in REBASE_HEAD MERGE_HEAD; do
-    if [[ -f "$git_dir/$stale" ]]; then
-      rm -f "$git_dir/$stale"
-      printf 'removed stale %s from previous session\n' "$stale"
-    fi
-  done
-  for stale_dir in rebase-merge rebase-apply; do
-    if [[ -d "$git_dir/$stale_dir" ]]; then
-      rm -rf "${git_dir:?}/$stale_dir"
-      printf 'removed stale %s/ from previous session\n' "$stale_dir"
-    fi
-  done
+  # Refuse rather than delete: the state may hold conflict resolutions and a rebase todo list (#69).
+  local op=""
+  if [[ -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]; then
+    op=rebase
+  elif [[ -f "$git_dir/MERGE_HEAD" ]]; then
+    op=merge
+  fi
+  if [[ -n "$op" ]]; then
+    printf '%s in progress in the main checkout; finish it, or run "git %s --abort" if it is stale, before starting a lane\n' "$op" "$op" >&2
+    return 1
+  fi
   # Block lane start when there are uncommitted changes outside .worktrees/.
   local dirty
   dirty="$(git status --porcelain | grep -Ev '^\?\? \.worktrees/')" || true
