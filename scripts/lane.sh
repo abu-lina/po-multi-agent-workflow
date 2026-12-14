@@ -47,7 +47,9 @@ _lane_check_main() {
   git_dir="$(git rev-parse --git-dir)" || return 1
   # Refuse rather than delete: the state may hold conflict resolutions and a rebase todo list (#69).
   local op=""
-  if [[ -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]; then
+  if [[ -f "$git_dir/rebase-apply/applying" ]]; then
+    op=am
+  elif [[ -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]; then
     op=rebase
   elif [[ -f "$git_dir/MERGE_HEAD" ]]; then
     op=merge

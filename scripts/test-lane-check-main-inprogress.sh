@@ -69,6 +69,21 @@ check "merge in progress: message names the merge" "$(yes_if grep -qi 'merge in 
 check "merge in progress: message says git merge --abort" "$(yes_if grep -qF 'git merge --abort' <<<"$out")"
 check "merge in progress: MERGE_HEAD left untouched" "$(yes_if [ "$(cat "$(git_dir)/MERGE_HEAD" 2>/dev/null)" == "$merge_head" ])"
 
+# Guard: git am also uses rebase-apply/; the message must say git am --abort, not rebase
+make_repo
+(
+  set -e
+  cd "$local_dir"
+  git format-patch -q -1 HEAD -o "$local_dir/.git/patches"
+  echo v3 > file.txt && git commit -q -am conflicting
+) || setup_failed "am setup"
+git -C "$local_dir" am -q "$local_dir"/.git/patches/*.patch >/dev/null 2>&1
+[[ -f "$(git_dir)/rebase-apply/applying" ]] || setup_failed "am did not stop"
+out="$(run_check)"; rc=$?
+check "am in progress: lane start refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "am in progress: message says git am --abort" "$(yes_if grep -qF 'git am --abort' <<<"$out")"
+check "am in progress: rebase-apply/ left untouched" "$(yes_if test -f "$(git_dir)/rebase-apply/applying")"
+
 # AC: clean -> behaves as today (exit 0, no output)
 make_repo
 out="$(run_check)"; rc=$?
