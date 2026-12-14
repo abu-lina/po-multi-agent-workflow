@@ -82,7 +82,8 @@ _lane_check_main() {
     if [[ "$(git symbolic-ref -q --short HEAD)" == main ]]; then
       git merge -q --ff-only origin/main
     else
-      git update-ref refs/heads/main origin/main
+      # Unlike update-ref, fetch refuses when main is checked out in another worktree.
+      git fetch -q . origin/main:main
     fi || { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
     printf 'fast-forwarded local main by %s commit(s)\n' "$n"
     return 0

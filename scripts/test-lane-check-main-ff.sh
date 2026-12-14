@@ -33,12 +33,12 @@ make_behind_repo() {
 }
 
 run_check() {
-  (cd "$local_dir" && bash -c "source '$LANE_SH'; _lane_check_main" 2>&1)
+  (cd "$local_dir" && bash -c 'source "$1"; _lane_check_main' _ "$LANE_SH" 2>&1)
 }
 
 # AC1: clean main behind origin/main -> git status --short empty, files match origin/main
 make_behind_repo
-out="$(run_check)"; rc=$?
+run_check >/dev/null; rc=$?
 check "clean behind main: lane start check succeeds" "$(yes_if [ "$rc" -eq 0 ])"
 check "clean behind main: git status --short is empty afterwards" \
   "$(yes_if [ -z "$(git -C "$local_dir" status --short)" ])"
@@ -64,6 +64,25 @@ out="$(run_check)"; rc=$?
 check "diverged main: refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "diverged main: message says diverged" "$(yes_if grep -q 'diverged' <<<"$out")"
 check "diverged main: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: checkout on another branch, main checked out nowhere -> main still fast-forwards
+make_behind_repo
+git -C "$local_dir" checkout -q -b other
+run_check >/dev/null; rc=$?
+check "main not checked out: succeeds" "$(yes_if [ "$rc" -eq 0 ])"
+check "main not checked out: main equals origin/main" \
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$(git -C "$local_dir" rev-parse origin/main)" ])"
+
+# Edge: checkout on another branch while main is checked out in a linked worktree ->
+# refuses instead of moving main under that worktree's index and files
+make_behind_repo
+wt_dir="$(mktemp -d)/wt"
+git -C "$local_dir" checkout -q -b other
+git -C "$local_dir" worktree add -q "$wt_dir" main
+out="$(run_check)"; rc=$?
+check "main in linked worktree: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "main in linked worktree: worktree left clean" "$(yes_if [ -z "$(git -C "$wt_dir" status --short)" ])"
+rm -rf "$(dirname "$wt_dir")"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
