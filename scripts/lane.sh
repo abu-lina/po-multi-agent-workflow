@@ -81,14 +81,20 @@ _lane_check_main() {
     # update-ref on the checked-out branch moves HEAD but leaves index and files stale (#67).
     if [[ "$(git symbolic-ref -q --short HEAD)" == main ]]; then
       # merge silently overwrites an ignored local file at a path origin/main starts tracking.
-      local top f clobbered=""
+      # --no-renames: a rename onto the path must count as an add. Fails closed on git errors;
+      # check-ignore exits 1 when nothing matches.
+      local top clobbered
       top="$(git rev-parse --show-toplevel)" || return 1
-      while IFS= read -r -d '' f; do
-        [[ -e "$top/$f" || -L "$top/$f" ]] && clobbered+="  $f"$'\n'
-      done < <(git -C "$top" diff -z --name-only --diff-filter=A HEAD refs/remotes/origin/main |
-        git -C "$top" check-ignore -z --stdin)
+      clobbered="$(
+        set -o pipefail
+        git -C "$top" diff -z --no-renames --name-only --diff-filter=A HEAD refs/remotes/origin/main |
+          { git -C "$top" check-ignore -z --stdin; (( $? <= 1 )); } |
+          while IFS= read -r -d '' f; do
+            if [[ -e "$top/$f" || -L "$top/$f" ]]; then printf '  %s\n' "$f"; fi
+          done
+      )" || { printf 'could not check incoming files against local ignored files; not fast-forwarding\n' >&2; return 1; }
       if [[ -n "$clobbered" ]]; then
-        printf 'origin/main adds files you have locally as ignored files; move them aside before starting a lane:\n%s' "$clobbered" >&2
+        printf 'origin/main adds files you have locally as ignored files; move them aside before starting a lane:\n%s\n' "$clobbered" >&2
         return 1
       fi
       git merge -q --ff-only refs/remotes/origin/main ||

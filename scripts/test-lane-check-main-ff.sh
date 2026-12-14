@@ -22,7 +22,8 @@ trap 'rm -rf "$local_dir" "$origin_dir" "$wt_parent"' EXIT
 
 # Clone with main checked out, then push a commit that changes a file and drop it
 # locally, so local main is one commit behind origin/main with a real content diff.
-# With "ignored", commit one ignores secret.env and commit two force-adds it.
+# Commit one ignores secret.env; with "ignored" commit two force-adds it, with "rename"
+# commit two renames a tracked a.txt to it.
 make_behind_repo() {
   rm -rf "$local_dir" "$origin_dir"
   origin_dir="$(mktemp -d)"
@@ -35,10 +36,13 @@ make_behind_repo() {
     git checkout -q -B main
     echo v1 > file.txt
     echo secret.env > .gitignore
-    git add file.txt .gitignore && git commit -q -m one
+    git add file.txt .gitignore
+    [[ "${1:-}" == rename ]] && { echo upstream > a.txt; git add a.txt; }
+    git commit -q -m one
     git push -q -u origin main
     echo v2 > file.txt
     [[ "${1:-}" == ignored ]] && { echo upstream > secret.env; git add -f secret.env; }
+    [[ "${1:-}" == rename ]] && git mv -f a.txt secret.env
     git commit -q -am two && git push -q origin main
     git reset -q --hard HEAD~1
     [[ "$(git rev-parse --abbrev-ref HEAD)" == main ]]
@@ -91,6 +95,33 @@ check "ignored file clobber: refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "ignored file clobber: message names the file" "$(yes_if grep -q 'secret.env' <<<"$out")"
 check "ignored file clobber: local content kept" "$(yes_if [ "$(cat "$local_dir/secret.env")" = local-secret ])"
 check "ignored file clobber: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: origin/main renames a tracked file onto a locally ignored path -> same refusal
+make_behind_repo rename
+echo local-secret > "$local_dir/secret.env"
+before="$(git -C "$local_dir" rev-parse main)"
+out="$(run_check)"; rc=$?
+check "ignored file clobber by rename: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "ignored file clobber by rename: local content kept" "$(yes_if [ "$(cat "$local_dir/secret.env")" = local-secret ])"
+check "ignored file clobber by rename: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: the guard's git diff or check-ignore errors -> refuses (fails closed), main unchanged
+stub_dir="$(mktemp -d)"
+cat > "$stub_dir/git" <<EOF2
+#!/usr/bin/env bash
+for a in "\$@"; do [[ "\$a" == "\$FAIL_GIT_SUBCMD" ]] && { echo "fatal: stubbed \$a failure" >&2; exit 128; }; done
+exec $(command -v git) "\$@"
+EOF2
+chmod +x "$stub_dir/git"
+for sub in diff check-ignore; do
+  make_behind_repo ignored
+  before="$(git -C "$local_dir" rev-parse main)"
+  out="$(PATH="$stub_dir:$PATH" FAIL_GIT_SUBCMD="$sub" run_check)"; rc=$?
+  check "guard $sub error: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+  check "guard $sub error: message says the check failed" "$(yes_if grep -q 'could not check' <<<"$out")"
+  check "guard $sub error: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+done
+rm -rf "$stub_dir"
 
 # Edge: same commits but no local ignored file -> fast-forwards normally
 make_behind_repo ignored
