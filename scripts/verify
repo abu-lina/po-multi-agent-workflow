@@ -19,6 +19,7 @@ bash scripts/test-ui-taste-gate.sh
 bash scripts/test-lane-done-gh-host.sh
 bash scripts/test-lane-env-lane.sh
 bash scripts/test-lane-check-main-ff.sh
+bash scripts/test-lane-check-main-inprogress.sh
 bash scripts/test-lane-gh-host.sh
 bash scripts/test-lane-prompt-poll.sh
 bash scripts/test-lane-signal-notify.sh
