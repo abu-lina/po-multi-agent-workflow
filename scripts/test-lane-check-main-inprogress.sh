@@ -55,6 +55,7 @@ out="$(run_check)"; rc=$?
 check "rebase in progress: lane start refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "rebase in progress: message names the rebase" "$(yes_if grep -qi 'rebase in progress' <<<"$out")"
 check "rebase in progress: message says git rebase --abort" "$(yes_if grep -qF 'git rebase --abort' <<<"$out")"
+check "rebase in progress: message warns what --abort discards" "$(yes_if grep -qF -- '--abort discards the conflict resolutions' <<<"$out")"
 check "rebase in progress: rebase-merge/ left untouched" "$(yes_if test -f "$(git_dir)/rebase-merge/git-rebase-todo")"
 check "rebase in progress: git still sees the rebase" "$(yes_if grep -q 'rebase in progress' <<<"$(git -C "$local_dir" status)")"
 
@@ -67,6 +68,7 @@ out="$(run_check)"; rc=$?
 check "merge in progress: lane start refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "merge in progress: message names the merge" "$(yes_if grep -qi 'merge in progress' <<<"$out")"
 check "merge in progress: message says git merge --abort" "$(yes_if grep -qF 'git merge --abort' <<<"$out")"
+check "merge in progress: message warns what --abort discards" "$(yes_if grep -qF -- '--abort discards the conflict resolutions' <<<"$out")"
 check "merge in progress: MERGE_HEAD left untouched" "$(yes_if [ "$(cat "$(git_dir)/MERGE_HEAD" 2>/dev/null)" == "$merge_head" ])"
 
 # Guard: git am also uses rebase-apply/; the message must say git am --abort, not rebase
@@ -82,6 +84,7 @@ git -C "$local_dir" am -q "$local_dir"/.git/patches/*.patch >/dev/null 2>&1
 out="$(run_check)"; rc=$?
 check "am in progress: lane start refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "am in progress: message says git am --abort" "$(yes_if grep -qF 'git am --abort' <<<"$out")"
+check "am in progress: message warns what --abort discards" "$(yes_if grep -qF -- '--abort discards the conflict resolutions' <<<"$out")"
 check "am in progress: rebase-apply/ left untouched" "$(yes_if test -f "$(git_dir)/rebase-apply/applying")"
 
 # AC: clean -> behaves as today (exit 0, no output)

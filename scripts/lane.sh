@@ -55,7 +55,7 @@ _lane_check_main() {
     op=merge
   fi
   if [[ -n "$op" ]]; then
-    printf '%s in progress in the main checkout; finish it, or run "git %s --abort" if it is stale, before starting a lane\n' "$op" "$op" >&2
+    printf '%s in progress in the main checkout; finish it, or run "git %s --abort" if it is stale, before starting a lane; --abort discards the conflict resolutions and todo list made so far\n' "$op" "$op" >&2
     return 1
   fi
   # Block lane start when there are uncommitted changes outside .worktrees/.
