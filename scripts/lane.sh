@@ -78,8 +78,12 @@ _lane_check_main() {
   if [[ -n "$behind" ]]; then
     local n
     n="$(printf '%s\n' "$behind" | wc -l | tr -d ' ')"
-    git update-ref refs/heads/main origin/main ||
-      { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
+    # update-ref on the checked-out branch moves HEAD but leaves index and files stale (#67).
+    if [[ "$(git symbolic-ref -q --short HEAD)" == main ]]; then
+      git merge -q --ff-only origin/main
+    else
+      git update-ref refs/heads/main origin/main
+    fi || { printf 'could not fast-forward local main to origin/main\n' >&2; return 1; }
     printf 'fast-forwarded local main by %s commit(s)\n' "$n"
     return 0
   fi
