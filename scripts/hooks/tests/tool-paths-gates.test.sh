@@ -2,6 +2,7 @@
 # Tests for .claude/hooks/{foreman-no-code-gate,ui-taste-gate}.sh with object and
 # apply_patch (string) tool_input. Run: bash scripts/hooks/tests/tool-paths-gates.test.sh
 set -uo pipefail
+unset CLAUDE_PROJECT_DIR # the gates resolve the repo root from it first; tests use temp repos
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -153,6 +154,19 @@ run "$uitaste" "$main" "$(patch "$(P '*** Add File: docs/lane-brief-7.md
 +x')")"; allow "ui patch lane-brief with sentinel"
 run "$uitaste" "$main" "$(obj file_path "lane-brief.md")"; allow "ui obj lane-brief with sentinel"
 run "$uitaste" "$main" "$(patch 'hello')"; deny_reason "ui malformed denied even with sentinel" "apply_patch"
+# sentinel lives in .git/, expires after 8 h; the old /tmp file no longer counts (#1098)
+rm -f "$sent"
+LB="$(obj file_path "lane-brief.md")"
+run "$uitaste" "$main" "$LB"; deny_reason "ui deny hint names the .git sentinel path" "touch $sent"
+n="$(basename "$main")"; old_sent="/tmp/.${n//[^a-zA-Z0-9_-]/}-ui-taste-invoked"; touch "$old_sent"
+run "$uitaste" "$main" "$LB"; rm -f "$old_sent"; deny_reason "ui old /tmp sentinel is ignored" "ui-taste must be invoked"
+touch -t 200001010000 "$sent"
+run "$uitaste" "$main" "$LB"; deny_reason "ui sentinel older than 8 h is ignored" "ui-taste must be invoked"
+touch "$sent"; run "$uitaste" "$main" "$LB"; allow "ui fresh sentinel allows"
+# the deny hint is shell-quoted: a repo path with a space must not break the touch command
+spaced="$(mktemp -d)/x y"; mkdir -p "$spaced"; git init -q "$spaced"
+run "$uitaste" "$spaced" "$LB"; deny_reason "ui deny hint quotes a path with a space" 'x\\ y/.git/ui-taste-invoked'
+rm -rf "$(dirname "$spaced")"
 
 # --- review round (#1067): hardening ---
 FD="Editing implementation files" UD="ui-taste must be invoked"
