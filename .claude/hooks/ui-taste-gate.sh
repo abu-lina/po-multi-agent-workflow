@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
-# PreToolUse gate: block writing lane-brief*.md unless ui-taste was invoked.
+# PreToolUse gate (Write|Edit|MultiEdit): block writing lane-brief*.md unless ui-taste was invoked.
+# Fails open: when the hook itself is broken the edit goes through with a visible warning.
 set -euo pipefail
 
-command -v jq >/dev/null 2>&1 || exit 0
+# systemMessage is shown to the user; printf, not jq, so it works when jq is the thing missing.
+warn_open() { printf '{"systemMessage":"UI-TASTE GATE: %s; lane-brief check skipped."}\n' "$1"; exit 0; }
+# shellcheck disable=SC2154 # code is assigned inside the trap string
+trap 'code=$?; [[ $code -eq 0 ]] || warn_open "hook failed (exit $code)"' EXIT
 
-input=$(cat)
-file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.path // ""')
-basename_path="$(basename "$file_path")"
+command -v jq >/dev/null 2>&1 || warn_open "jq is not installed"
+lib="$(dirname "${BASH_SOURCE[0]}")/lib/tool-paths.sh"
+[[ -f "$lib" ]] || warn_open "lib/tool-paths.sh is missing"
+# shellcheck source-path=SCRIPTDIR source=lib/tool-paths.sh
+source "$lib"
 
-# Only gate lane-brief*.md files
-printf '%s' "$basename_path" | grep -qE '^lane-brief.*\.md$' || exit 0
+tool_paths_gate "$(cat)" "UI-TASTE GATE"
+
+# Only gate lane-brief*.md files (any target path of the edit)
+gated=0
+shopt -s nocasematch # APFS is case-insensitive: Lane-Brief.md is the same file
+for file_path in "${TOOL_PATHS[@]}"; do
+  [[ "${file_path##*/}" =~ ^lane-brief.*\.md$ ]] && gated=1
+done
+shopt -u nocasematch
+[[ $gated -eq 1 ]] || exit 0
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 repo_name="$(basename "$root")"
