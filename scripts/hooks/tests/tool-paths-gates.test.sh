@@ -163,6 +163,11 @@ run "$uitaste" "$main" "$LB"; rm -f "$old_sent"; deny_reason "ui old /tmp sentin
 touch -t 200001010000 "$sent"
 run "$uitaste" "$main" "$LB"; deny_reason "ui sentinel older than 8 h is ignored" "ui-taste must be invoked"
 touch "$sent"; run "$uitaste" "$main" "$LB"; allow "ui fresh sentinel allows"
+# lane-brief write where the git dir cannot be found: deny, don't skip the check
+nogit="$(mktemp -d)"
+run "$uitaste" "$nogit" "$LB"; deny_reason "ui lane-brief with no git dir is denied" "cannot locate the git directory"
+run "$uitaste" "$nogit" "$(obj file_path "x/readme.md")"; allow "ui other file with no git dir still allowed"
+rm -rf "$nogit"
 # the deny hint is shell-quoted: a repo path with a space must not break the touch command
 spaced="$(mktemp -d)/x y"; mkdir -p "$spaced"; git init -q "$spaced"
 run "$uitaste" "$spaced" "$LB"; deny_reason "ui deny hint quotes a path with a space" 'x\\ y/.git/ui-taste-invoked'

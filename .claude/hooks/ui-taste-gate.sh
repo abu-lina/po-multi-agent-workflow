@@ -27,7 +27,9 @@ shopt -u nocasematch
 
 root="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || pwd)"
 # Inside .git/ (owner-only), not /tmp (world-writable, predictable). Ignored after 8 h so an old session can't satisfy it.
-sentinel="$(git -C "$root" rev-parse --absolute-git-dir)/ui-taste-invoked"
+gitdir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)" ||
+  { jq -n '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UI-TASTE GATE: cannot locate the git directory for the ui-taste sentinel (not a git repo, bare repo or unsafe ownership). Fix the checkout, then retry the lane-brief write."}}'; exit 0; }
+sentinel="$gitdir/ui-taste-invoked"
 
 # Only a positive match allows: a find error leaves the output empty and falls through to deny.
 [[ -f "$sentinel" && -n "$(find "$sentinel" -mmin -480 2>/dev/null)" ]] && exit 0
