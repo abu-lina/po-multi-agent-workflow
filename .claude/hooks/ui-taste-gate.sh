@@ -29,8 +29,12 @@ root="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null 
 # Inside .git/ (owner-only), not /tmp (world-writable, predictable). Ignored after 8 h so an old session can't satisfy it.
 sentinel="$(git -C "$root" rev-parse --absolute-git-dir)/ui-taste-invoked"
 
-[[ -f "$sentinel" && -z "$(find "$sentinel" -mmin +480)" ]] && exit 0
+# Only a positive match allows: a find error leaves the output empty and falls through to deny.
+[[ -f "$sentinel" && -n "$(find "$sentinel" -mmin -480 2>/dev/null)" ]] && exit 0
 
-jq -n --arg s "$sentinel" \
+# Shell-quoted: the agent runs this hint as written, and a path may hold spaces or metacharacters.
+printf -v hint_path '%q' "$sentinel"
+
+jq -n --arg s "$hint_path" \
   '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":("ui-taste must be invoked before writing a lane brief. Run the ui-taste skill first, then: touch " + $s)}}'
 exit 0

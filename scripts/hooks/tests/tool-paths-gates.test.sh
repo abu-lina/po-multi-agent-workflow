@@ -2,6 +2,7 @@
 # Tests for .claude/hooks/{foreman-no-code-gate,ui-taste-gate}.sh with object and
 # apply_patch (string) tool_input. Run: bash scripts/hooks/tests/tool-paths-gates.test.sh
 set -uo pipefail
+unset CLAUDE_PROJECT_DIR # the gates resolve the repo root from it first; tests use temp repos
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -162,6 +163,10 @@ run "$uitaste" "$main" "$LB"; rm -f "$old_sent"; deny_reason "ui old /tmp sentin
 touch -t 200001010000 "$sent"
 run "$uitaste" "$main" "$LB"; deny_reason "ui sentinel older than 8 h is ignored" "ui-taste must be invoked"
 touch "$sent"; run "$uitaste" "$main" "$LB"; allow "ui fresh sentinel allows"
+# the deny hint is shell-quoted: a repo path with a space must not break the touch command
+spaced="$(mktemp -d)/x y"; mkdir -p "$spaced"; git init -q "$spaced"
+run "$uitaste" "$spaced" "$LB"; deny_reason "ui deny hint quotes a path with a space" 'x\\ y/.git/ui-taste-invoked'
+rm -rf "$(dirname "$spaced")"
 
 # --- review round (#1067): hardening ---
 FD="Editing implementation files" UD="ui-taste must be invoked"
