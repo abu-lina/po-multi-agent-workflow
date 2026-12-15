@@ -153,6 +153,15 @@ run "$uitaste" "$main" "$(patch "$(P '*** Add File: docs/lane-brief-7.md
 +x')")"; allow "ui patch lane-brief with sentinel"
 run "$uitaste" "$main" "$(obj file_path "lane-brief.md")"; allow "ui obj lane-brief with sentinel"
 run "$uitaste" "$main" "$(patch 'hello')"; deny_reason "ui malformed denied even with sentinel" "apply_patch"
+# sentinel lives in .git/, expires after 8 h; the old /tmp file no longer counts (#1098)
+rm -f "$sent"
+LB="$(obj file_path "lane-brief.md")"
+run "$uitaste" "$main" "$LB"; deny_reason "ui deny hint names the .git sentinel path" "touch $sent"
+n="$(basename "$main")"; old_sent="/tmp/.${n//[^a-zA-Z0-9_-]/}-ui-taste-invoked"; touch "$old_sent"
+run "$uitaste" "$main" "$LB"; rm -f "$old_sent"; deny_reason "ui old /tmp sentinel is ignored" "ui-taste must be invoked"
+touch -t 200001010000 "$sent"
+run "$uitaste" "$main" "$LB"; deny_reason "ui sentinel older than 8 h is ignored" "ui-taste must be invoked"
+touch "$sent"; run "$uitaste" "$main" "$LB"; allow "ui fresh sentinel allows"
 
 # --- review round (#1067): hardening ---
 FD="Editing implementation files" UD="ui-taste must be invoked"
