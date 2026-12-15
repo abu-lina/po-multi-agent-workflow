@@ -22,6 +22,10 @@
 #   .claude/hooks/on-stop-nudge.sh
 #   .claude/hooks/foreman-no-code-gate.sh
 #   .claude/hooks/foreman-no-read-src-gate.sh
+  .claude/hooks/lib/tool-paths.sh
+  scripts/hooks/tests/tool-paths-gates.test.sh
+#   .claude/hooks/lib/tool-paths.sh
+#   scripts/hooks/tests/tool-paths-gates.test.sh
 #   scripts/hooks/lane-signal-notify.sh
 #   scripts/sync-workflow.sh
 #
