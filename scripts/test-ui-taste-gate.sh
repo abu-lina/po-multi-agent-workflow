@@ -5,7 +5,7 @@ set -euo pipefail
 
 HOOK=".claude/hooks/ui-taste-gate.sh"
 REPO_NAME="$(basename "$(git rev-parse --show-toplevel)")"
-SENTINEL="/tmp/.${REPO_NAME}-ui-taste-invoked"
+SENTINEL="$(git rev-parse --absolute-git-dir)/ui-taste-invoked"
 
 pass=0
 fail_count=0
@@ -17,6 +17,7 @@ flunk() { echo "  FAIL: $1"; (( fail_count++ )) || true; }
 rm -f "$SENTINEL"
 
 echo "--- ui-taste-gate tests ---"
+OLD_SENTINEL="/tmp/.${REPO_NAME}-ui-taste-invoked"
 
 # 1. Without sentinel: lane-brief*.md must be denied
 out=$(printf '{"tool_input":{"file_path":"lane-brief-foo.md"}}' | bash "$HOOK" 2>&1)
@@ -51,6 +52,22 @@ if printf '%s' "$out" | grep -q '"deny"'; then
 else
   flunk "nested path: expected deny for docs/lane-brief-26.md, got: $out"
 fi
+
+# 5. Old /tmp sentinel no longer satisfies the gate
+touch "$OLD_SENTINEL"
+out=$(printf '{"tool_input":{"file_path":"lane-brief-26.md"}}' | bash "$HOOK" 2>&1)
+rm -f "$OLD_SENTINEL"
+if printf '%s' "$out" | grep -q '"deny"'; then ok "old /tmp sentinel is ignored"; else flunk "old /tmp sentinel allowed: $out"; fi
+
+# 6. Sentinel older than 8 hours is ignored
+touch -t 200001010000 "$SENTINEL"
+out=$(printf '{"tool_input":{"file_path":"lane-brief-26.md"}}' | bash "$HOOK" 2>&1)
+rm -f "$SENTINEL"
+if printf '%s' "$out" | grep -q '"deny"'; then ok "stale sentinel is ignored"; else flunk "stale sentinel allowed: $out"; fi
+
+# 7. Deny message names the .git path
+out=$(printf '{"tool_input":{"file_path":"lane-brief-26.md"}}' | bash "$HOOK" 2>&1)
+if printf '%s' "$out" | grep -q "touch .*/ui-taste-invoked" && ! printf '%s' "$out" | grep -q "/tmp/"; then ok "deny hint names the .git path"; else flunk "deny hint wrong: $out"; fi
 
 echo ""
 echo "Results: $pass passed, $fail_count failed"
