@@ -15,7 +15,7 @@ lane="$(mktemp -d)/.worktrees/1-x"
 mkdir -p "$lane"
 git init -q "$main"
 git init -q "$lane"
-sentinel_for() { local n; n="$(basename "$1")"; echo "/tmp/.${n//[^a-zA-Z0-9_-]/}-ui-taste-invoked"; }
+sentinel_for() { echo "$(git -C "$1" rev-parse --absolute-git-dir)/ui-taste-invoked"; }
 trap 'rm -rf "$main" "$(dirname "$(dirname "$lane")")" "$(sentinel_for "$main")"' EXIT
 
 pass=0 fail=0
