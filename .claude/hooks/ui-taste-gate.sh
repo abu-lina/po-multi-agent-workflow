@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse gate (Write|Edit|MultiEdit): block writing lane-brief*.md unless ui-taste was invoked.
 # Fails open: when the hook itself is broken the edit goes through with a visible warning.
+# Exception: a lane-brief write where the git dir can't be found is denied, not skipped (#1126).
 set -euo pipefail
 
 # systemMessage is shown to the user; printf, not jq, so it works when jq is the thing missing.
@@ -28,7 +29,7 @@ shopt -u nocasematch
 root="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || pwd)"
 # Inside .git/ (owner-only), not /tmp (world-writable, predictable). Ignored after 8 h so an old session can't satisfy it.
 gitdir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)" ||
-  { jq -n '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UI-TASTE GATE: cannot locate the git directory for the ui-taste sentinel (not a git repo, bare repo or unsafe ownership). Fix the checkout, then retry the lane-brief write."}}'; exit 0; }
+  { tool_paths_deny "UI-TASTE GATE: cannot locate the git directory for the ui-taste sentinel (not a git repo or unsafe ownership). Fix the checkout, then retry the lane-brief write."; exit 0; }
 sentinel="$gitdir/ui-taste-invoked"
 
 # Only a positive match allows: a find error leaves the output empty and falls through to deny.
