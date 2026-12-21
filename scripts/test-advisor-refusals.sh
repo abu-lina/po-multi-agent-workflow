@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for uflow #1215 advisor refusals (AC1, AC2, AC10) and start rollback.
 # Run directly: bash scripts/test-advisor-refusals.sh
-# shellcheck source=scripts/test-advisor-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/test-advisor-lib.sh"
+# shellcheck source=scripts/advisor-test-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 [[ -f "$ADVISOR" ]] || { echo "FAIL: scripts/advisor is missing"; exit 1; }
 
 # AC1: without PO approval the script asks and starts nothing.

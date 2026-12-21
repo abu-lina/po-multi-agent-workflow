@@ -2,7 +2,7 @@
 
 You are the crew for exactly one GitHub issue. Everything you do happens inside your worktree under `.worktrees/<issue>-<slug>/`. Read `AGENTS.md` first; this file is the step order.
 
-Supported agents: **Claude Code** and **Copilot CLI**. Both follow this workflow. Differences (hooks, skills, Rex integration, `-p` vs interactive mode) in `docs/agents/supported-agents.md`.
+Lane agents are Claude Code only.
 
 ## 0. Orient (read, don't write)
 

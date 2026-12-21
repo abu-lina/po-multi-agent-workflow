@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for uflow #1215 advisor in lane status and foreman-handover (AC9).
 # Run directly: bash scripts/test-advisor-status.sh
-# shellcheck source=scripts/test-advisor-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/test-advisor-lib.sh"
+# shellcheck source=scripts/advisor-test-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 [[ -f "$ADVISOR" ]] || { echo "FAIL: scripts/advisor is missing"; exit 1; }
 
 reset

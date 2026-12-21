@@ -2,7 +2,7 @@
 # Lane helpers for the foreman + crew workflow (docs/agents/foreman.md).
 # Source from ~/.zshrc:  source ~/your-project/scripts/lane.sh
 #
-#   lane <issue> [slug] [claude|copilot|opencode] [model|effort]
+#   lane <issue> [slug] [claude] [model]      lanes are Claude-only; Copilot is an advisor (scripts/advisor)
 #   lane_done <issue> [--force]           remove a merged lane
 #   lane_status                           one line per lane: branch + PR state + CI
 #
@@ -148,7 +148,6 @@ _lane_type() {
 }
 
 # Default Claude model when none is specified. Heavier work gets a stronger model.
-# No-op for non-Claude agents (copilot/opencode control their own models).
 _lane_default_model() {
   local agent="$1" issue_type="$2"
   [[ "$agent" != "claude" ]] && return 0
@@ -191,49 +190,6 @@ _lane_agent_cmd() {
       [[ -n "$model" ]] && model_flag=" --model $(printf '%q' "$model")"
       printf 'cd %q && claude%s' "$dir" "$model_flag"
       ;;
-    copilot)
-      local -a flags=(
-        --allow-tool=write
-        '--allow-tool=shell(npm:*)'
-        '--allow-tool=shell(npx:*)'
-        '--allow-tool=shell(git:*)'
-        '--allow-tool=shell(gh issue:*)'
-        '--allow-tool=shell(gh pr create)'
-        '--allow-tool=shell(gh pr checks)'
-        '--allow-tool=shell(pwd:*)'
-        '--allow-tool=shell(ls:*)'
-        '--allow-tool=shell(cat:*)'
-        '--allow-tool=shell(head:*)'
-        '--allow-tool=shell(tail:*)'
-        '--allow-tool=shell(wc:*)'
-        '--allow-tool=shell(command -v:*)'
-        '--allow-tool=shell(which:*)'
-        '--allow-tool=shell(diff:*)'
-        '--allow-tool=shell(grep:*)'
-        '--allow-tool=shell(gh pr view:*)'
-        '--allow-tool=shell(gh pr diff:*)'
-        '--allow-tool=shell(gh run view:*)'
-        '--deny-tool=shell(git merge)'
-        '--deny-tool=shell(git rebase)'
-        '--deny-tool=shell(pass-cli:*)'
-        '--deny-tool=write(.env.local)'
-        '--deny-tool=shell(gh pr merge)'
-      )
-      if [[ -n "$model" ]]; then
-        case "$model" in
-          none|minimal|low|medium|high|xhigh|max) flags+=(--reasoning-effort "$model") ;;
-          *) flags+=(--model "$model") ;;
-        esac
-      fi
-      local quoted_flags
-      quoted_flags="$(printf '%q ' "${flags[@]}")"
-      printf 'cd %q && copilot %s' "$dir" "$quoted_flags"
-      ;;
-    opencode)
-      # shortcut: opencode CLI flags TBD; update once opencode CLI stabilises
-      [[ -n "$model" ]] && model_flag=" --model $(printf '%q' "$model")"
-      printf 'cd %q && opencode%s' "$dir" "$model_flag"
-      ;;
   esac
 }
 
@@ -255,7 +211,6 @@ _lane_last_block() {
 # Poll until the agent's input prompt appears (30 s max, 1 s interval).
 # claude: match the input box shape, a line holding only ❯ right under a ─ rule, because
 # the folder-trust dialog also shows "❯ No, exit" (same check as foreman-handover verify_new).
-# copilot/opencode: their input UI isn't verified, so any ❯ counts.
 _lane_wait_prompt() {
   local agent="$1" block_id="$2" dir="$3" issue="$4" i=0 capture
   while (( i < 30 )); do
@@ -266,8 +221,6 @@ _lane_wait_prompt() {
         return 1
       fi
       awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$capture" && return 0
-    elif [[ "$capture" == *❯* ]]; then
-      return 0
     fi
     sleep 1
     i=$(( i + 1 ))
@@ -322,9 +275,12 @@ _lane_rex_open() {
 
 lane() {
   local issue="${1:-}" slug="${2:-}" agent="${3:-claude}" model="${4:-}"
-  [[ -z "$issue" ]] && { echo "usage: lane <issue> [slug] [claude|copilot|opencode] [model|effort]" >&2; return 1; }
-  [[ "$agent" == claude || "$agent" == copilot || "$agent" == opencode ]] ||
-    { echo "agent must be claude, copilot, or opencode" >&2; return 1; }
+  [[ -z "$issue" ]] && { echo "usage: lane <issue> [slug] [claude] [model]" >&2; return 1; }
+  case "$agent" in
+    claude) ;;
+    copilot | opencode) echo "Lanes are Claude-only; use scripts/advisor for Copilot" >&2; return 1 ;;
+    *) echo "agent must be claude" >&2; return 1 ;;
+  esac
 
   [[ -n "${REX_SESSION:-}" ]] || { printf 'REX_SESSION is not set; run lane from a Rex terminal\n' >&2; return 1; }
   [[ -n "${REX_BLOCK:-}" ]] || { printf 'REX_BLOCK is not set; run lane from a Rex terminal\n' >&2; return 1; }
@@ -539,6 +495,10 @@ lane_status() {
         ;;
     esac
   done < <(printf '%s\n\n' "$worktrees")
+
+  # An open advisor has no worktree; show it so the foreman sees it (docs/agents/advisor.md).
+  bash "$(dirname "${BASH_SOURCE[0]}")/advisor" list 2>/dev/null
+  return 0
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
@@ -550,7 +510,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     done)   lane_done "$@" ;;
     register) lane_register "$@" ;;
     *)
-      printf 'usage: scripts/lane.sh {status|start <issue> <slug> [agent] [model]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
+      printf 'usage: scripts/lane.sh {status|start <issue> <slug> [claude] [model]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
       exit 2
       ;;
   esac

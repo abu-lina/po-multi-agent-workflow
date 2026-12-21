@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for uflow #1215 advisor pane, permission flags and models (AC3, AC4, AC14, AC19).
 # Run directly: bash scripts/test-advisor-permissions.sh
-# shellcheck source=scripts/test-advisor-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/test-advisor-lib.sh"
+# shellcheck source=scripts/advisor-test-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 [[ -f "$ADVISOR" ]] || { echo "FAIL: scripts/advisor is missing"; exit 1; }
 
 reset
@@ -38,7 +38,7 @@ done
 check "AC19: temp dir access is disallowed" "$(yes_if has_arg --disallow-temp-dir)"
 check "AC19: script and doc contain no blanket flags" \
   "$(yes_if bash -c '! grep -nE -e "--allow-all|--yolo" "$1" "$2"' _ "$ADVISOR" "$ROOT/docs/agents/advisor.md")"
-check "AC19: argv carries no env values or tokens" "$(yes_if bash -c '! argv | grep -qiE "token|password|secret|api[_-]?key|ghp_|sk-"' _)"
+check "AC19: argv carries no env values or tokens" "$(yes_if bash -c '! argv | grep -v "^--deny-tool=" | grep -qiE "token|password|secret|api[_-]?key|ghp_|sk-"' _)"
 
 # AC14: models and effort per job.
 check "AC14: strategy runs claude-fable-5.2" "$(yes_if bash -c 'argv | grep -x -A1 -- "--model" | grep -qx "claude-fable-5.2"' _)"

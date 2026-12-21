@@ -44,6 +44,7 @@ cat > "$bin/gh" <<'STUB'
 printf '%s\n' "$*" >> "$GH_LOG"
 [[ -n "${MOCK_GH_FAIL:-}" ]] && exit 1
 case "$*" in
+  "repo view"*) printf 'acme/proj\n' ;;
   "issue view "*"--json comments"*) printf '{"comments":%s}\n' "$(cat "$MOCK_DIR/comments.json")" ;;
 esac
 exit 0

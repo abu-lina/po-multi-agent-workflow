@@ -77,21 +77,16 @@ The foreman handles every mechanical step — from idea detection through auto-m
 > - Interactive states for all controls (selected, disabled, busy)
 >
 > *Incident 2026-11-08 (#874):* UI lane brief omitted desktop layout and all states. Required 6+ reactive fix cycles after PO saw the page. All issues were predictable from a 10-minute upfront pass.
-3. Pick agent and tier, then propose to the PO:
-   - **Strong** (`claude` or `copilot`): 6+ ACs, security/data-sensitive, cross-cutting refactor, expected diff > 200 non-test lines. Default to `claude`.
-   - **Cheap** (`opencode`): everything else — config, scripts, docs, 5 or fewer ACs.
-
-   Propose in chat: "Starting lane #`<issue>` with `<agent>`. `<one-line reason>`. OK to proceed?"
-   Wait for explicit PO approval before continuing.
+3. Propose in chat: "Starting lane #`<issue>`. `<one-line reason>`. OK to proceed?" Lanes are Claude Code only; there is no agent choice. Wait for explicit PO approval before continuing.
 
 4. Run the lane start command. This is the ONLY action after PO approval:
    ```bash
-   scripts/lane start <issue> <slug> [agent]
+   scripts/lane start <issue> <slug>
    ```
    The script handles everything: worktree, branch, Rex pane, block registration, and brief delivery. There are no manual steps after this command.
 5. Stay as foreman. Never write code or edit source in this session.
 
-> **HARD GATE — immediate execution after PO approval:** When the PO approves a lane start, the ONLY permitted next action is `scripts/lane start <issue> <slug> [agent]`. Do not read source files, do not clean git state, do not check permissions, do not search for commands. Run the script. If it fails, report the error to the PO.
+> **HARD GATE — immediate execution after PO approval:** When the PO approves a lane start, the ONLY permitted next action is `scripts/lane start <issue> <slug>`. Do not read source files, do not clean git state, do not check permissions, do not search for commands. Run the script. If it fails, report the error to the PO.
 >
 > The foreman never reads `src/`, `app/`, or component files. Permitted reads: `AGENTS.md`, `docs/agents/`, issue bodies, and `scripts/`.
 >
@@ -192,6 +187,16 @@ If code review forces a fix:
 
 Include the learning sentence in the PR body and final issue comment.
 
+## Advisor (Copilot, on request)
+
+When the PO wants strategy, growth, research or a second opinion on a plan or spec, you can start a Copilot advisor. It is not a lane: no worktree, no code, no decisions. Rules, models and permissions: `docs/agents/advisor.md`.
+
+1. Ask: "Starting advisor on #`<N>` for `<job>`, model `<name>`, effort `<level>`. OK?" (`scripts/advisor start <N> <job>` prints the line.) Nothing starts until the PO says yes.
+2. After yes: `scripts/advisor start <N> <job> --po-ok`. One advisor at a time, outside the 3-lane limit.
+3. Wait for its signal in this pane: `handoff: advisor note posted on #<N>`, or "turn ended, no signal yet" if it died.
+4. Check the note. P0, P1, `area:auth` and `area:db` issues get a Claude subagent cross-check first. Tell the PO: "Advisor says X. Checked: yes/no. Suggest Y." with one line `Checked by foreman: claims <n> verified, <n> not verifiable.` Change nothing until the PO answers.
+5. Report the model and usage after the session.
+
 ## Session end
 
 **Trigger:** 3rd lane merged in this foreman session. "This session" means since the last handover comment the script posted (first line `<!-- foreman-handover -->`, author = the authenticated `gh` user) on the pinned issue labelled `handover`. Other comments, and markers posted by anyone else, don't count. Token count is advisory only; hooks can't measure it.
@@ -216,13 +221,14 @@ It prints one of:
 
 - `<n> lanes merged since <time>. Propose session end to the PO and wait for their "yes" ...` at 3 or more merges
 - `<n> lanes merged since <time>; no session end yet (trigger is 3).` below 3
-- `Session end blocked:` and one line per open lane, when any worktree is still open
+- `Session end blocked:` and one line per open lane or advisor, when any worktree is still open or an advisor is open
 
 Never end the session unprompted. Propose it to the PO and wait for "yes". The script doesn't enforce the "yes" or the 3-merge count; you do.
 
 Checklist before running the handover:
 
 - [ ] `check` shows 3 or more merged lanes and no blocking lane
+- [ ] no advisor is open (`scripts/lane status` shows none; a pane left behind: `scripts/advisor clear <issue>`)
 - [ ] every lane is closed with `scripts/lane done <issue>`, no open worktree, no unread `.lane-signal` (lane panes live in this Rex session and die with it)
 - [ ] learnings and TRAPs for merged lanes are written
 - [ ] retro issues are filed

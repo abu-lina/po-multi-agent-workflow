@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for uflow #1215 advisor end of session: signal, one comment, usage (AC6, AC7, AC8, AC15).
 # Run directly: bash scripts/test-advisor-finish.sh
-# shellcheck source=scripts/test-advisor-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/test-advisor-lib.sh"
+# shellcheck source=scripts/advisor-test-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 [[ -f "$ADVISOR" ]] || { echo "FAIL: scripts/advisor is missing"; exit 1; }
 
 note='{"body":"<!-- advisor: copilot -->\nAdvisor note (Copilot, not reviewed)\nclaim (source: x)"}'
