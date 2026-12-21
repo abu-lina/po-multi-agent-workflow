@@ -39,6 +39,7 @@ cat > "$bin/rex" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$REX_LOG"
 case "$1 ${2:-}" in
+  "send "*) { find "$ADVISOR_HOME" -path '*/scratch/*' -mindepth 3 -maxdepth 3 2>/dev/null | wc -l; find "$ADVISOR_HOME" -name open -type d | wc -l; } | tr '\n' ' ' >> "$MOCK_DIR/state_at_send"; printf '\n' >> "$MOCK_DIR/state_at_send" ;;
   "split "*) [[ -n "${MOCK_SPLIT_FAIL:-}" ]] && exit 1; printf '%s' "${@: -1}" > "$MOCK_DIR/pane_cmd"; printf '{"block_ids":["blk9"]}\n' ;;
   "block ls") if [[ -n "${MOCK_PANE_GONE:-}" ]]; then printf '{"blocks":[{"block_id":"blk1"}]}\n'; else printf '{"blocks":[{"block_id":"blk1"},{"block_id":"blk9"}]}\n'; fi ;;
 esac
@@ -79,7 +80,7 @@ inrepo() { (cd "$repo" && PATH="$bin:$PATH" "$@" 2>&1); }
 splits() { grep -c '^split ' "$REX_LOG" || true; }
 comments() { grep -c '^issue comment' "$GH_LOG" || true; }
 reset() {
-  rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ENV" "$mock/note.md" "$mock/pane_cmd" "$mock/posted.md"
+  rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ENV" "$mock/note.md" "$mock/pane_cmd" "$mock/posted.md" "$mock/state_at_send"
   : > "$REX_LOG"; : > "$GH_LOG"
   printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
   rm -f "$mock/rc"

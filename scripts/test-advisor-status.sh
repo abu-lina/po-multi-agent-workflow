@@ -26,7 +26,7 @@ out="$(MOCK_PANE_GONE=1 adv list)"
 check "AC9: list flags a vanished pane and names 'advisor clear 42'" "$(yes_if grep -q 'advisor clear 42' <<< "$out")"
 out="$(adv clear 42)"; rc=$?
 check "clear: refuses while the pane is alive, names --force" "$([[ $rc -ne 0 ]] && grep -q -- '--force' <<< "$out" && [[ -n "$(adv list)" ]] && echo 1 || echo 0)"
-sc4="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy' | head -1)"
+sc4="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | head -1)"
 MOCK_PANE_GONE=1 adv clear 42 >/dev/null
 check "clear: a dead advisor's scratch folder is deleted" "$([[ -n "$sc4" && ! -e "$sc4" ]] && echo 1 || echo 0)"
 check "AC9: advisor clear releases it once the pane is gone" "$([[ -z "$(adv list)" ]] && echo 1 || echo 0)"
@@ -35,7 +35,7 @@ check "AC9: once closed, handover check is not blocked by it" "$(yes_if bash -c 
 
 # list refuses to print a forged job (terminal escapes) from the state file.
 adv start 42 strategy --po-ok >/dev/null
-check "clear: --force releases a live advisor's lock but not its scratch folder" "$(adv clear 42 --force >/dev/null; [[ -z "$(adv list)" && -d "$(find "$ADVISOR_HOME" -type d -name 42-strategy | head -1)" ]] && echo 1 || echo 0)"
+check "clear: --force releases a live advisor's lock but not its scratch folder" "$(adv clear 42 --force >/dev/null; [[ -z "$(adv list)" && -d "$(find "$ADVISOR_HOME" -type d -name '42-strategy-*' | head -1)" ]] && echo 1 || echo 0)"
 adv start 42 strategy --po-ok >/dev/null
 envf="$(find "$ADVISOR_HOME" -path '*/open/env')"
 sed -i '' $'s/^JOB=.*/JOB=\e[2Jevil/' "$envf"

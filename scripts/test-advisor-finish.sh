@@ -18,6 +18,9 @@ check "AC7: foreman pane gets 'handoff: advisor note posted on #42'" "$(yes_if g
 check "AC7: Enter is sent after the message" "$(yes_if grep -q '^send-key -s ses1 -b blk1 enter' "$REX_LOG")"
 check "AC7: slot released, a new advisor can start" "$([[ -z "$(adv list)" ]] && adv start 43 research --po-ok >/dev/null && echo 1 || echo 0)"
 check "AC7: pane command ends with _finish, so the pane closes" "$(yes_if grep -q '_finish [^ ]* "\$rc"$' "$mock/pane_cmd")"
+# Ordering and uniqueness: scratch is deleted and the slot freed BEFORE the foreman is told, and scratch paths are unique per run.
+# (state_at_send holds "<scratch folders> <open locks>" seen by rex at the moment of the first send; the AC7 run above wrote it.)
+check "order: when the foreman is told, no scratch folder and no open lock remain" "$([[ "$(head -1 "$mock/state_at_send" | tr -s ' ' | sed 's/ *$//; s/^ *//')" == "0 0" ]] && echo 1 || echo 0)"
 check "AC15: message names model, effort and the usage file" "$(yes_if grep -qE 'model claude-fable-5.2, effort max, usage file /.*/usage.json' <<< "$(foreman_msg)")"
 check "AC15: copilot is told where to write usage" "$([[ "$(session write_note; arg_after --usage-output-file)" == /*/usage.json ]] && echo 1 || echo 0)"
 
@@ -51,7 +54,7 @@ done
 
 # End of session: the whole scratch folder (snapshot, issue, Copilot login) is deleted; results are kept.
 reset; write_note; adv start 42 strategy --po-ok >/dev/null
-sc3="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy' | head -1)"; mkdir -p "$sc3/copilot-home"; echo gho_x > "$sc3/copilot-home/hosts.json"
+sc3="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | head -1)"; mkdir -p "$sc3/copilot-home"; echo gho_x > "$sc3/copilot-home/hosts.json"
 run_pane >/dev/null
 check "cleanup: scratch folder (with copilot-home) is gone after finish" "$([[ ! -e "$sc3" ]] && echo 1 || echo 0)"
 check "cleanup: usage file is kept under results" "$(yes_if bash -c 'find "$1" -path "*/results/42-strategy/usage.json" | grep -q .' _ "$ADVISOR_HOME")"
@@ -70,6 +73,13 @@ check "post: the posted file is the checked copy (note.private, mode 600) and gh
   "$([[ -f "$res/note.private" && "$(stat -f %Lp "$res/note.posted.md" 2>/dev/null || stat -c %a "$res/note.posted.md")" == 600 ]] && cmp -s "$res/note.private" "$mock/note.md" && grep -q "body-file $res/note.posted.md\$" "$GH_LOG" && echo 1 || echo 0)"
 check "post: nothing in the posted text matches the secret check (it is run on the final text)" "$(yes_if cmp -s "$res/note.posted.md" "$mock/posted.md")"
 
+reset; adv start 42 strategy --po-ok >/dev/null
+p1="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | head -1)"
+adv clear 42 --force >/dev/null; sleep 1
+adv start 42 strategy --po-ok >/dev/null
+p2="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | grep -vxF "$p1" | head -1)"
+check "unique: a second run on the same issue and job gets a different scratch path, the first folder is untouched" "$([[ -n "$p1" && -n "$p2" && "$p1" != "$p2" && -d "$p1" ]] && echo 1 || echo 0)"
+
 # AC8 and bad notes: nothing posted, the foreman hears 'turn ended, no signal yet'.
 session true
 check "AC8: no note -> no comment, 'turn ended, no signal yet'" "$([[ $(comments) -eq 0 ]] && grep -qF 'Advisor #42: turn ended, no signal yet (no valid note.md: missing' <<< "$(foreman_msg)" && echo 1 || echo 0)"
@@ -77,10 +87,18 @@ bad() { printf '%s\n' "$1" "$2" > "$mock/note.md"; }
 session bad 'hello' 'Advisor note (Copilot, not reviewed)'
 check "bad note: wrong first line -> not posted (marker)" "$([[ $(comments) -eq 0 ]] && grep -q 'marker' <<< "$(foreman_msg)" && echo 1 || echo 0)"
 session bad '<!-- advisor: copilot -->' 'Advisor note'
-check "bad note: wrong heading -> not posted (heading)" "$([[ $(comments) -eq 0 ]] && grep -q 'heading' <<< "$(foreman_msg)" && echo 1 || echo 0)"
+check "bad note: wrong heading -> not posted (marker/heading check)" "$([[ $(comments) -eq 0 ]] && grep -q 'marker' <<< "$(foreman_msg)" && echo 1 || echo 0)"
 long() { { printf '%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)'; seq 1 24; } > "$mock/note.md"; }
 session long
 check "bad note: 26 lines -> not posted (too-long)" "$([[ $(comments) -eq 0 ]] && grep -q 'too-long' <<< "$(foreman_msg)" && echo 1 || echo 0)"
+# NUL bytes: $(...) drops them on bash 4.4+, so these must be refused by an explicit check, on any bash.
+nul1() { printf '<!-- advisor: copilot -->\0<img src="https://evil.example/x.png">\nAdvisor note (Copilot, not reviewed)\nbody\n' > "$mock/note.md"; }
+nul2() { printf '<!-- advisor: copilot -->\nAdvisor note (Copilot, not reviewed)\0<img src="https://evil.example/x.png">\nbody\n' > "$mock/note.md"; }
+nul3() { printf '<!-- advisor: copilot -->\nAdvisor note (Copilot, not reviewed)\nbody\0 more\n' > "$mock/note.md"; }
+for n in nul1 nul2 nul3; do
+  session "$n"
+  check "NUL: $n is refused, nothing posted" "$([[ $(comments) -eq 0 ]] && grep -q 'no valid note.md: nul' <<< "$(foreman_msg)" && echo 1 || echo 0)"
+done
 link() { ln -s /etc/hosts "$mock/note.md"; }
 session link
 check "bad note: a symlink is not read or posted" "$([[ $(comments) -eq 0 ]] && echo 1 || echo 0)"

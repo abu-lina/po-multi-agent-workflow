@@ -27,7 +27,7 @@ MODEL_RE='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
 PATH_RE='^[a-zA-Z0-9_./-]+$'
 REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 JOB_RE='^(second-opinion|strategy|growth|research)$'
-AVAILABLE_TOOLS='view,rg,glob,web_fetch'
+AVAILABLE_TOOLS='view,rg,glob,web_fetch,apply_patch'
 EFFORTS=' none minimal low medium high xhigh max '
 
 die() { printf 'advisor: %s\n' "$*" >&2; exit 1; }
@@ -55,10 +55,11 @@ state_dir() {
 # Read one KEY from an env file the agent could have touched: grep/cut, never source it.
 env_get() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | tr -dc '[:print:]'; }
 
-# Copilot flags, one per line. --available-tools is an allowlist: view, rg, glob and web_fetch, so
-# Copilot has no shell, no patch/sql/task/skill/agent tools and no MCP tools. The tool names come from
-# Copilot itself (asked in a live session by the foreman); how --available-tools matches them is
-# UNVERIFIED (docs/agents/advisor.md). The deny rules below are a second layer: they don't replace the
+# Copilot flags, one per line. --available-tools is an allowlist: view, rg, glob, web_fetch and
+# apply_patch (the only file-writing tool Copilot listed, needed to write note.md; the write rules below
+# scope it), so Copilot has no shell, no sql/task/skill/agent tools and no MCP tools. The tool names come
+# from Copilot itself (asked in a live session by the foreman); that apply_patch is the writer, and how
+# --available-tools matches names and separates them, are UNVERIFIED (docs/agents/advisor.md). The deny rules below are a second layer: they don't replace the
 # allowlist. It may write only note.md and may not read the Copilot home. No memory.
 # $1 scratch folder, $2 usage file.
 flags() {
@@ -194,10 +195,11 @@ cmd_start() {
   rollback() { rm -rf "$st/open"; [[ -n "$scratch" ]] && rm -rf "$scratch"; die "$1; nothing left running"; }
 
   local repo
-  scratch="$st/scratch/$issue-$job"
+  # Unique per run: two runs on the same issue and job never share a path.
+  scratch="$st/scratch/$issue-$job-$(date +%s)-$$"
   repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" || repo=""
   [[ "$repo" =~ $REPO_RE ]] || rollback "could not read the repo name from gh"
-  rm -rf "$scratch"; mkdir -p "$scratch/repo" || rollback "could not create the scratch folder"
+  mkdir -p "$scratch/repo" || rollback "could not create the scratch folder"
   # gh runs here, not in Copilot: the issue goes into a file and the repo into a snapshot of tracked files.
   gh issue view "$issue" -R "$repo" --json title,body,labels,comments > "$scratch/issue.json" ||
     rollback "could not read issue #$issue"
@@ -279,8 +281,8 @@ cmd__finish() {
   [[ "$issue" =~ ^[0-9]+$ && "$job" =~ $JOB_RE && "$sid" =~ $TOKEN_RE && "$fb" =~ $TOKEN_RE && "$rc" =~ ^[0-9]+$ &&
     "$model" =~ $MODEL_RE && "$effort" =~ ^[a-z]+$ && "$repo" =~ $REPO_RE ]] || die "advisor state at $env is invalid"
   safe_path "$scratch" || die "advisor state at $env is invalid"
-  # Release the one-at-a-time slot first so nothing below can leave it held.
-  rm -rf "$st/open"
+  # Whatever happens below, the scratch folder goes and the slot is freed.
+  trap 'rm -rf "$scratch" "$st/open"' EXIT
 
   # Check and post one private copy (umask 077): no gap between the check and the post. The copy,
   # the posted file and the usage file live in $st/results, so the whole scratch folder (with the
@@ -294,10 +296,10 @@ cmd__finish() {
     reason=missing
   elif ! cat "$note" > "$priv"; then
     reason=missing
-  elif [[ "$(sed -n 1p "$priv")" != "$MARKER" ]]; then
+  elif (( $(LC_ALL=C tr -d '\0' < "$priv" | wc -c) != $(wc -c < "$priv") )); then
+    reason=nul   # $(...) drops a NUL byte on bash 4.4+, so a line check could pass with raw bytes after it
+  elif ! head -n 2 "$priv" | cmp -s - <(printf '%s\n%s\n' "$MARKER" "$HEADING"); then
     reason=marker
-  elif [[ "$(sed -n 2p "$priv")" != "$HEADING" ]]; then
-    reason=heading
   elif (( $(awk 'END { print NR }' "$priv") > 25 )) || (( $(wc -c < "$priv") > 6000 )); then
     reason=too-long
   elif ! build_posted "$priv" > "$posted" || note_has_secret "$posted"; then
@@ -315,9 +317,10 @@ cmd__finish() {
     msg="Advisor #$issue: turn ended, no signal yet (note.md is valid but gh could not post it; post it by hand: $posted; $tail)"
   fi
   msg="${msg:0:299}"
+  # Scratch (snapshot, issue, Copilot login) goes first, then the slot, then the foreman hears: a new
+  # advisor started after the message can't be hit by this cleanup.
+  rm -rf "$scratch"; rm -rf "$st/open"
   rex send -s "$sid" -b "$fb" "$msg" 2>/dev/null && rex send-key -s "$sid" -b "$fb" enter 2>/dev/null
-  # The scratch folder holds the snapshot, the issue and the Copilot login: delete it all.
-  rm -rf "$scratch"
   return 0
 }
 

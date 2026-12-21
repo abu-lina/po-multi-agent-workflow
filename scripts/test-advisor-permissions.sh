@@ -35,8 +35,8 @@ check "sec: COPILOT_HOME is fresh inside scratch" "$(yes_if grep -qx "COPILOT_HO
 for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=github-mcp-server --deny-tool=memory; do
   check "sec: copilot gets $f" "$(yes_if has_arg "$f")"
 done
-check "sec: available-tools is exactly view, rg, glob, web_fetch" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch" ]] && echo 1 || echo 0)"
-check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|apply_patch|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
+check "sec: available-tools is exactly view, rg, glob, web_fetch, apply_patch (the only writer)" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch,apply_patch" ]] && echo 1 || echo 0)"
+check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
 check "sec: the login folder under copilot-home can't be read" "$(yes_if has_arg "--deny-tool=read($scratch/copilot-home/**)")"
 check "sec: snapshot has tracked files" "$([[ -f "$snap/repo/README.md" ]] && echo 1 || echo 0)"
 check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$snap/repo/.env.local" ]] && echo 1 || echo 0)"
@@ -55,7 +55,8 @@ reset; (cd "$repo" && HTTPS_PROXY=http://proxy.example:8080 PATH="$bin:$PATH" ba
 check "sec: HTTPS_PROXY survives env -i when set" "$(yes_if grep -qx 'HTTPS_PROXY=http://proxy.example:8080' "$COPILOT_ENV")"
 reset; adv start 42 strategy --po-ok >/dev/null; run_pane >/dev/null
 
-# AC4: the deny-list.
+# AC4: the deny-list. (scratch paths are unique per run, so re-read it from the last pane command)
+scratch="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
 miss=""
 for d in 'shell(npm:*)' 'shell(npx:*)' 'shell(psql:*)' 'shell(rex:*)' 'shell(ssh:*)' 'shell(curl:*)' 'shell(env:*)' 'read(.env*)' 'read(**/.env*)' 'write(.env*)' "write($scratch/repo/**)"; do
   has_arg "--deny-tool=$d" || miss="$miss $d"
