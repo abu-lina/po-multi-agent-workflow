@@ -23,7 +23,7 @@ out="$(inrepo bash "$SCRIPTS/lane" start 42 some-slug claude)"
 check "AC16: claude is not refused for being claude" "$(yes_if bash -c '! grep -qF "Claude-only" <<< "$1"' _ "$out")"
 out="$(inrepo bash "$SCRIPTS/lane" start 42 some-slug gpt)"; rc=$?
 check "AC16: other agent names are still rejected" "$([[ $rc -ne 0 ]] && grep -qi 'agent' <<< "$out" && echo 1 || echo 0)"
-check "AC16: usage line no longer offers copilot or opencode" "$(yes_if bash -c '! grep -E "^\s*printf .usage: scripts/lane" "$1/lane" | grep -qE "copilot|opencode"' _ "$SCRIPTS")"
-check "AC16: lane.sh has no copilot or opencode command builder" "$(yes_if bash -c '! grep -qE -e "--allow-tool|&& (copilot|opencode)" "$1/lane.sh"' _ "$SCRIPTS")"
+check "AC16: usage line no longer offers copilot or opencode" "$([[ -s "$SCRIPTS/lane" ]] && ! grep -E "usage: scripts/lane" "$SCRIPTS/lane" | grep -qE "copilot|opencode" && echo 1 || echo 0)"
+check "AC16: lane.sh has no copilot or opencode command builder" "$(yes_if absent_in "--allow-tool|&& (copilot|opencode)" "$SCRIPTS/lane.sh")"
 
 finish

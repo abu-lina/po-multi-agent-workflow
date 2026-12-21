@@ -192,9 +192,9 @@ Include the learning sentence in the PR body and final issue comment.
 When the PO wants strategy, growth, research or a second opinion on a plan or spec, you can start a Copilot advisor. It is not a lane: no worktree, no code, no decisions. Rules, models and permissions: `docs/agents/advisor.md`.
 
 1. Ask: "Starting advisor on #`<N>` for `<job>`, model `<name>`, effort `<level>`. OK?" (`scripts/advisor start <N> <job>` prints the line.) Nothing starts until the PO says yes.
-2. After yes: `scripts/advisor start <N> <job> --po-ok`. One advisor at a time, outside the 3-lane limit.
+2. After the PO's explicit yes: `scripts/advisor start <N> <job> --po-ok`. Never pass `--po-ok` before that yes. One advisor at a time, outside the 3-lane limit.
 3. Wait for its signal in this pane: `handoff: advisor note posted on #<N>`, or "turn ended, no signal yet" if it died.
-4. Check the note. P0, P1, `area:auth` and `area:db` issues get a Claude subagent cross-check first. Tell the PO: "Advisor says X. Checked: yes/no. Suggest Y." with one line `Checked by foreman: claims <n> verified, <n> not verifiable.` Change nothing until the PO answers.
+4. Check the note. Run `scripts/advisor note <N>`; P0, P1, `area:auth` and `area:db` issues need a Claude subagent cross-check, then `scripts/advisor note <N> --cross-checked`. `scripts/advisor note <N> --presented` refuses until it is recorded. Then tell the PO: "Advisor says X. Checked: yes/no. Suggest Y." with one line `Checked by foreman: claims <n> verified, <n> not verifiable.` Change nothing until the PO answers.
 5. Report the model and usage after the session.
 
 ## Session end

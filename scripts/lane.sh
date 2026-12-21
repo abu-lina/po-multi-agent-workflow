@@ -149,9 +149,7 @@ _lane_type() {
 
 # Default Claude model when none is specified. Heavier work gets a stronger model.
 _lane_default_model() {
-  local agent="$1" issue_type="$2"
-  [[ "$agent" != "claude" ]] && return 0
-  case "$issue_type" in
+  case "$1" in
     feat|fix)    echo opus ;;
     refactor)    echo opus ;;
     chore)       echo sonnet ;;
@@ -180,20 +178,14 @@ FALLBACK — if no skill above clearly covers a step: /using-agent-skills, then 
 Start with step 0 of lane.md and stop at any "stop and ask" condition. Before stopping, comment on the issue so the foreman is notified.' "$issue"
 }
 
-# Build the agent CLI command string for use inside a rex pane.
+# Build the claude command string for use inside a rex pane.
 _lane_agent_cmd() {
-  local agent="$1" model="${2:-}" dir="$3"
-  local model_flag=""
-
-  case "$agent" in
-    claude)
-      [[ -n "$model" ]] && model_flag=" --model $(printf '%q' "$model")"
-      printf 'cd %q && claude%s' "$dir" "$model_flag"
-      ;;
-  esac
+  local model="${1:-}" dir="$2" model_flag=""
+  [[ -n "$model" ]] && model_flag=" --model $(printf '%q' "$model")"
+  printf 'cd %q && claude%s' "$dir" "$model_flag"
 }
 
-# Open a rex pane for the given agent, write LANE_BLOCK to env_file,
+# Open a rex pane for claude, write LANE_BLOCK to env_file,
 # poll until the shell prompt appears, then send the brief.
 _lane_last_block() {
   local root="$1"
@@ -208,20 +200,18 @@ _lane_last_block() {
   done | tail -1
 }
 
-# Poll until the agent's input prompt appears (30 s max, 1 s interval).
+# Poll until claude's input prompt appears (30 s max, 1 s interval).
 # claude: match the input box shape, a line holding only ❯ right under a ─ rule, because
 # the folder-trust dialog also shows "❯ No, exit" (same check as foreman-handover verify_new).
 _lane_wait_prompt() {
-  local agent="$1" block_id="$2" dir="$3" issue="$4" i=0 capture
+  local block_id="$1" dir="$2" issue="$3" i=0 capture
   while (( i < 30 )); do
     capture="$(rex capture -s "$REX_SESSION" -b "$block_id" 2>/dev/null)" || capture=""
-    if [[ "$agent" == claude ]]; then
-      if [[ "$capture" == *"trust this folder"* ]]; then
-        printf 'claude is showing the folder-trust dialog for %s; trust it once in pane %s, then rerun: lane %s\n' "$dir" "$block_id" "$issue" >&2
-        return 1
-      fi
-      awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$capture" && return 0
+    if [[ "$capture" == *"trust this folder"* ]]; then
+      printf 'claude is showing the folder-trust dialog for %s; trust it once in pane %s, then rerun: lane %s\n' "$dir" "$block_id" "$issue" >&2
+      return 1
     fi
+    awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$capture" && return 0
     sleep 1
     i=$(( i + 1 ))
   done
@@ -230,10 +220,10 @@ _lane_wait_prompt() {
 }
 
 _lane_rex_open() {
-  local agent="$1" model="$2" dir="$3" env_file="$4" issue="$5"
+  local model="$1" dir="$2" env_file="$3" issue="$4"
   local agent_cmd block_id
 
-  agent_cmd="$(_lane_agent_cmd "$agent" "$model" "$dir")" || return 1
+  agent_cmd="$(_lane_agent_cmd "$model" "$dir")" || return 1
 
   # Split from the last lane pane so lanes stack side-by-side instead of
   # subdividing the foreman pane into invisibly thin slivers.
@@ -255,7 +245,7 @@ _lane_rex_open() {
   printf 'LANE_BLOCK=%s\n' "$block_id" >> "$env_file" ||
     { printf 'could not write LANE_BLOCK to %s\n' "$env_file" >&2; return 1; }
 
-  _lane_wait_prompt "$agent" "$block_id" "$dir" "$issue" || return 1
+  _lane_wait_prompt "$block_id" "$dir" "$issue" || return 1
 
   # Send the brief via stdin so multi-line text is delivered as a single paste,
   # not as individual keystrokes (newlines would fire Enter prematurely).
@@ -298,7 +288,7 @@ lane() {
     if [[ -z "$model" ]]; then
       local existing_type
       existing_type="$(_lane_type "$issue")"
-      model="$(_lane_default_model "$agent" "$existing_type")"
+      model="$(_lane_default_model "$existing_type")"
     fi
     # Close the previous Rex pane (if any) before opening a new one.
     if [[ -f "$dir/.env.lane" ]]; then
@@ -317,14 +307,14 @@ lane() {
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null
     fi
     printf 'lane #%s: %s on %s\n' "$issue" "$dir" "$branch"
-    _lane_rex_open "$agent" "$model" "$dir" "$dir/.env.lane" "$issue"
+    _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
     return
   fi
 
   [[ -z "$slug" ]] && { echo "new lane needs a slug: lane $issue <slug>" >&2; return 1; }
   local issue_type
   issue_type="$(_lane_type "$issue")"
-  [[ -z "$model" ]] && model="$(_lane_default_model "$agent" "$issue_type")"
+  [[ -z "$model" ]] && model="$(_lane_default_model "$issue_type")"
   branch="$issue_type/$issue-$slug"
   dir="$root/.worktrees/$issue-$slug"
   _lane_base >/dev/null || return 1
@@ -349,7 +339,7 @@ lane() {
   fi
   port="$(_lane_port "$issue")"
   printf 'lane #%s: %s on %s, port %s\n' "$issue" "$dir" "$branch" "$port"
-  _lane_rex_open "$agent" "$model" "$dir" "$dir/.env.lane" "$issue"
+  _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
 }
 
 # Create and populate the worktree for a lane whose remote branch already exists.
@@ -495,10 +485,12 @@ lane_status() {
         ;;
     esac
   done < <(printf '%s\n\n' "$worktrees")
+  local rc=$?
 
   # An open advisor has no worktree; show it so the foreman sees it (docs/agents/advisor.md).
+  # lane.sh sourced from zsh only defines wrappers that run scripts/lane under bash, so BASH_SOURCE is set here.
   bash "$(dirname "${BASH_SOURCE[0]}")/advisor" list 2>/dev/null
-  return 0
+  return "$rc"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
