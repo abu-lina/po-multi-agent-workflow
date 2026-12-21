@@ -12,7 +12,8 @@ function runLane(args: string[]) {
 }
 
 const INVALID_AGENTS = ['gpt', 'gemini', 'bot', 'agent', 'COPILOT', 'DEVIN', 'CLAUDE']
-const AGENT_ERROR = 'agent must be claude, copilot, devin, or opencode'
+const AGENT_ERROR = 'agent must be claude'
+const CLAUDE_ONLY = 'Lanes are Claude-only; use scripts/advisor for Copilot'
 
 describe('lane start: rejects invalid agent', () => {
   for (const bad of INVALID_AGENTS) {
@@ -24,9 +25,14 @@ describe('lane start: rejects invalid agent', () => {
   }
 })
 
-test('lane start: opencode is a valid agent', () => {
-  const { stderr } = runLane(['start', '123', 'my-slug', 'opencode'])
-  expect(stderr).not.toContain('agent must be')
+describe('lane start: refuses copilot and opencode', () => {
+  for (const agent of ['copilot', 'opencode']) {
+    test(`agent "${agent}"`, () => {
+      const { stderr, status } = runLane(['start', '123', 'my-slug', agent])
+      expect(stderr).toBe(CLAUDE_ONLY)
+      expect(status).toBe(1)
+    })
+  }
 })
 
 describe('foreman: command is removed', () => {
