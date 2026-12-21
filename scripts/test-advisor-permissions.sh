@@ -20,8 +20,7 @@ check "AC3: no worktree created" "$([[ ! -d "$repo/.worktrees" && $(git -C "$rep
 
 # Security: Copilot gets no git, no gh, no repo root, no credentials.
 allow="$(argv | grep '^--allow-tool=')"
-check "sec: allow list is cat ls head tail grep wc and note.md, nothing else" \
-  "$([[ "$(sort <<< "$allow" | tr '\n' ' ')" == "--allow-tool=shell(cat:*) --allow-tool=shell(grep:*) --allow-tool=shell(head:*) --allow-tool=shell(ls:*) --allow-tool=shell(tail:*) --allow-tool=shell(wc:*) --allow-tool=write($scratch/note.md) " ]] && echo 1 || echo 0)"
+check "sec: the only allowed tool is writing note.md (no shell at all)" "$([[ "$allow" == "--allow-tool=write($scratch/note.md)" ]] && echo 1 || echo 0)"
 check "sec: no git or gh in any allow entry" "$(yes_if absent_in 'shell\((git|gh)' <(printf '%s\nx\n' "$allow"))"
 check "sec: git and gh are denied outright" "$(yes_if bash -c 'has_arg "--deny-tool=shell(git:*)" && has_arg "--deny-tool=shell(gh:*)"' _)"
 check "sec: the repo root is not given to Copilot (no --add-dir)" "$(yes_if absent_in '--add-dir' <(argv; echo x))"
@@ -29,14 +28,27 @@ check "sec: pane runs Copilot under env -i" "$(yes_if grep -q 'env -i ' "$mock/p
 check "sec: foreman secrets don't reach Copilot's environment" "$(yes_if absent_in 'SECRET_CANARY|GH_TOKEN|GITHUB_TOKEN' "$COPILOT_ENV")"
 check "sec: environment is HOME, PATH, TERM, LANG, COPILOT_HOME (+ shell-set PWD, SHLVL, _, OLDPWD)" \
   "$([[ -z "$(cut -d= -f1 "$COPILOT_ENV" | grep -vxE 'HOME|PATH|TERM|LANG|COPILOT_HOME|PWD|SHLVL|_|OLDPWD')" ]] && echo 1 || echo 0)"
-check "sec: COPILOT_HOME is isolated, not ~/.copilot" "$(yes_if bash -c 'grep -q "^COPILOT_HOME=.*/copilot-home$" "$1" && ! grep -q "^COPILOT_HOME=$HOME/.copilot" "$1"' _ "$COPILOT_ENV")"
-for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=github-mcp-server; do
+check "sec: HOME is the scratch folder, so ~ points at nothing real" "$(yes_if grep -qx "HOME=$scratch" "$COPILOT_ENV")"
+check "sec: COPILOT_HOME is fresh inside scratch" "$(yes_if grep -qx "COPILOT_HOME=$scratch/copilot-home" "$COPILOT_ENV")"
+for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=github-mcp-server --deny-tool=memory; do
   check "sec: copilot gets $f" "$(yes_if has_arg "$f")"
 done
+check "sec: shell readers are denied (cat grep ls find)" "$(yes_if bash -c 'has_arg "--deny-tool=shell(cat:*)" && has_arg "--deny-tool=shell(grep:*)" && has_arg "--deny-tool=shell(ls:*)" && has_arg "--deny-tool=shell(find:*)"' _)"
 check "sec: snapshot has tracked files" "$([[ -f "$scratch/repo/README.md" ]] && echo 1 || echo 0)"
 check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$scratch/repo/.env.local" ]] && echo 1 || echo 0)"
 check "sec: the script wrote the issue into scratch (gh ran in the script)" "$([[ -s "$scratch/issue.json" ]] && grep -q '^issue view 42 -R acme/proj' "$GH_LOG" && echo 1 || echo 0)"
 check "sec: state dir is 700" "$([[ "$(stat -f %Lp "$ADVISOR_HOME" 2>/dev/null || stat -c %a "$ADVISOR_HOME")" == 700 ]] && echo 1 || echo 0)"
+
+# Tracked symlinks are removed from the snapshot; proxy variables pass through env -i when set.
+reset; ln -s /etc/hosts "$repo/link"; git -C "$repo" add link; git -C "$repo" -c user.email=t@t -c user.name=t commit -q -m link
+adv start 42 strategy --po-ok >/dev/null; run_pane >/dev/null
+sc2="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
+check "sec: a tracked symlink is not in the snapshot" "$([[ ! -e "$sc2/repo/link" && ! -L "$sc2/repo/link" && -f "$sc2/repo/README.md" ]] && echo 1 || echo 0)"
+git -C "$repo" reset -q --hard HEAD~1
+reset; HTTPS_PROXY=http://proxy.example:8080 adv start 42 strategy --po-ok >/dev/null; HTTPS_PROXY=http://proxy.example:8080 bash -c 'cd "$1" && PATH="$2:$PATH" bash "$3" start 0 x' _ "$repo" "$bin" "$ADVISOR" >/dev/null 2>&1
+reset; (cd "$repo" && HTTPS_PROXY=http://proxy.example:8080 PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1); run_pane >/dev/null
+check "sec: HTTPS_PROXY survives env -i when set" "$(yes_if grep -qx 'HTTPS_PROXY=http://proxy.example:8080' "$COPILOT_ENV")"
+reset; adv start 42 strategy --po-ok >/dev/null; run_pane >/dev/null
 
 # AC4: the deny-list.
 miss=""
@@ -53,10 +65,10 @@ check "AC19: script and doc contain no blanket flags" "$([[ -f "$ROOT/docs/agent
 check "AC19: argv carries no env values or tokens" "$(yes_if absent_in 'ghp_|sk-|must-not-reach|api[_-]?key=' <(argv | grep -v '^--deny-tool='; echo x))"
 
 # AC14: models and effort per job, and the one-session override.
-check "AC14: strategy runs claude-fable-5.1 at max" "$([[ "$(arg_after --model)" == claude-fable-5.1 && "$(arg_after --reasoning-effort)" == max ]] && echo 1 || echo 0)"
+check "AC14: strategy runs claude-fable-5.2 at max" "$([[ "$(arg_after --model)" == claude-fable-5.2 && "$(arg_after --reasoning-effort)" == max ]] && echo 1 || echo 0)"
 for job in growth research second-opinion; do
   reset; adv start 42 "$job" --po-ok >/dev/null; run_pane >/dev/null
-  want=claude-fable-5.1; [[ "$job" == second-opinion ]] && want=gpt-6-astra
+  want=claude-fable-5.2; [[ "$job" == second-opinion ]] && want=gpt-6.3-astra
   check "AC14: $job runs $want at max" "$([[ "$(arg_after --model)" == "$want" && "$(arg_after --reasoning-effort)" == max ]] && echo 1 || echo 0)"
 done
 reset

@@ -24,18 +24,22 @@ check "AC9: handover run refuses while an advisor is open" "$([[ $rc -ne 0 ]] &&
 
 out="$(MOCK_PANE_GONE=1 adv list)"
 check "AC9: list flags a vanished pane and names 'advisor clear 42'" "$(yes_if grep -q 'advisor clear 42' <<< "$out")"
-adv clear 42 >/dev/null
-check "AC9: advisor clear releases it" "$([[ -z "$(adv list)" ]] && echo 1 || echo 0)"
+out="$(adv clear 42)"; rc=$?
+check "clear: refuses while the pane is alive, names --force" "$([[ $rc -ne 0 ]] && grep -q -- '--force' <<< "$out" && [[ -n "$(adv list)" ]] && echo 1 || echo 0)"
+MOCK_PANE_GONE=1 adv clear 42 >/dev/null
+check "AC9: advisor clear releases it once the pane is gone" "$([[ -z "$(adv list)" ]] && echo 1 || echo 0)"
 out="$(inrepo bash "$SCRIPTS/foreman-handover" check 2>&1)"
 check "AC9: once closed, handover check is not blocked by it" "$(yes_if bash -c '! grep -q "advisor #42" <<< "$1"' _ "$out")"
 
 # list refuses to print a forged job (terminal escapes) from the state file.
 adv start 42 strategy --po-ok >/dev/null
+check "clear: --force releases a live advisor's lock but not its scratch folder" "$(adv clear 42 --force >/dev/null; [[ -z "$(adv list)" && -d "$(find "$ADVISOR_HOME" -type d -name 42-strategy | head -1)" ]] && echo 1 || echo 0)"
+adv start 42 strategy --po-ok >/dev/null
 envf="$(find "$ADVISOR_HOME" -path '*/open/env')"
 sed -i '' $'s/^JOB=.*/JOB=\e[2Jevil/' "$envf"
 out="$(adv list)"
 check "list: a forged JOB is not printed" "$([[ "$out" != *evil* && "$out" == *unreadable* ]] && echo 1 || echo 0)"
-adv clear 42 >/dev/null
+adv clear 42 --force >/dev/null
 
 # AC12: P0/P1/area:auth/area:db need a cross-check marker before the note may be presented.
 reset

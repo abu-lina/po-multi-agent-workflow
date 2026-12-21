@@ -54,15 +54,15 @@ case "$*" in
   "repo view"*) printf 'acme/proj\n' ;;
   "issue view"*"--jq"*) jq -r '[.labels[].name] | join(" ")' "$MOCK_DIR/issue.json" ;;
   "issue view"*) cat "$MOCK_DIR/issue.json" ;;
-  "issue comment"*) [[ -n "${MOCK_COMMENT_FAIL:-}" ]] && exit 1 ;;
+  "issue comment"*) [[ -n "${MOCK_COMMENT_FAIL:-}" ]] && exit 1
+    cp "${@: -1}" "$MOCK_DIR/posted.md" ;;
 esac
 exit 0
 STUB
-# copilot: `help config` lists model ids; otherwise record argv and env, optionally write the advisor's note.
+# copilot: record argv and env, optionally write the advisor's note.
 # It runs under env -i, so test variables are baked into the stub instead of read from the environment.
 { printf '#!/usr/bin/env bash\nCOPILOT_ARGV=%q COPILOT_ENV=%q MOCK_DIR=%q\n' "$COPILOT_ARGV" "$COPILOT_ENV" "$mock"
 cat <<'STUB'
-if [[ "$1 $2" == "help config" ]]; then printf '    - "gpt-6-astra"\n    - "claude-fable-5.1"\n    - "claude-sonnet-5.5"\n'; exit 0; fi
 printf '%s\0' "$@" > "$COPILOT_ARGV"
 env > "$COPILOT_ENV"
 [[ -f "$MOCK_DIR/note.md" ]] && cp "$MOCK_DIR/note.md" "$PWD/note.md"
@@ -78,7 +78,7 @@ inrepo() { (cd "$repo" && PATH="$bin:$PATH" "$@" 2>&1); }
 splits() { grep -c '^split ' "$REX_LOG" || true; }
 comments() { grep -c '^issue comment' "$GH_LOG" || true; }
 reset() {
-  rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ENV" "$mock/note.md" "$mock/pane_cmd"
+  rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ENV" "$mock/note.md" "$mock/pane_cmd" "$mock/posted.md"
   : > "$REX_LOG"; : > "$GH_LOG"
   printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
   rm -f "$mock/rc"
