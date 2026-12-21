@@ -27,7 +27,7 @@ MODEL_RE='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
 PATH_RE='^[a-zA-Z0-9_./-]+$'
 REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 JOB_RE='^(second-opinion|strategy|growth|research)$'
-AVAILABLE_TOOLS='view,rg,glob,web_fetch,apply_patch'
+AVAILABLE_TOOLS='view,rg,glob,web_fetch,create,apply_patch'
 EFFORTS=' none minimal low medium high xhigh max '
 
 die() { printf 'advisor: %s\n' "$*" >&2; exit 1; }
@@ -55,12 +55,12 @@ state_dir() {
 # Read one KEY from an env file the agent could have touched: grep/cut, never source it.
 env_get() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | tr -dc '[:print:]'; }
 
-# Copilot flags, one per line. --available-tools is an allowlist: view, rg, glob, web_fetch and
-# apply_patch (the only file-writing tool Copilot listed, needed to write note.md; the write rules below
-# scope it), so Copilot has no shell, no sql/task/skill/agent tools and no MCP tools. The tool names come
-# from Copilot itself (asked in a live session by the foreman); that apply_patch is the writer, and how
-# --available-tools matches names and separates them, are UNVERIFIED (docs/agents/advisor.md). The deny rules below are a second layer: they don't replace the
-# allowlist. It may write only note.md and may not read the Copilot home. No memory.
+# Copilot flags, one per line. --available-tools is an allowlist: view, rg, glob, web_fetch plus the
+# file writers `create` (Claude models) and `apply_patch` (GPT models), so Copilot has no shell, no
+# sql/task/skill/agent tools and no MCP tools. Tested 2026-12-21, CLI 1.0.106 (docs/agents/advisor.md).
+# The write rules scope the writers to note.md. The deny rules are a second layer, not a replacement.
+# It may not read the Copilot home. No memory. The write path must be the physical path (pwd -P):
+# a symlinked path such as /tmp/... doesn't match the rule and even note.md is denied.
 # $1 scratch folder, $2 usage file.
 flags() {
   local scratch="$1" usage="$2" sub
@@ -126,7 +126,7 @@ cmd_clear() {
   job="$(env_get JOB "$st/open/env")"; scratch="$(env_get SCRATCH "$st/open/env")"
   rm -rf "$st/open"
   # Only a dead advisor's folder (snapshot, Copilot login) goes; a live one keeps working.
-  if [[ "$gone" == 1 && "$job" =~ $JOB_RE ]] && safe_path "$scratch" && [[ "$scratch" == "$st/scratch/"* ]]; then rm -rf "$scratch"; fi
+  if [[ "$gone" == 1 && "$job" =~ $JOB_RE ]] && safe_path "$scratch" && [[ "$scratch" == "$(cd "$st" && pwd -P)/scratch/"* ]]; then rm -rf "$scratch"; fi
   printf 'advisor #%s cleared\n' "$issue"
 }
 
@@ -200,6 +200,7 @@ cmd_start() {
   repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" || repo=""
   [[ "$repo" =~ $REPO_RE ]] || rollback "could not read the repo name from gh"
   mkdir -p "$scratch/repo" || rollback "could not create the scratch folder"
+  scratch="$(cd "$scratch" && pwd -P)" || rollback "could not resolve the scratch folder"
   # gh runs here, not in Copilot: the issue goes into a file and the repo into a snapshot of tracked files.
   gh issue view "$issue" -R "$repo" --json title,body,labels,comments > "$scratch/issue.json" ||
     rollback "could not read issue #$issue"

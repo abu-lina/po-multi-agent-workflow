@@ -19,6 +19,8 @@ check "AC3: pane is not kept open" "$(yes_if absent_in '--keep-open' "$REX_LOG")
 case "$(cd "$scratch" 2>/dev/null && pwd -P)/" in "$(cd "$repo" && pwd -P)/"*) inside=1 ;; *) inside=0 ;; esac
 check "AC3: pane cd's into a scratch folder that exists and is outside the repo" "$([[ -d "$snap" && $inside -eq 0 ]] && echo 1 || echo 0)"
 check "AC3: no worktree created" "$([[ ! -d "$repo/.worktrees" && $(git -C "$repo" worktree list | wc -l) -eq 1 ]] && echo 1 || echo 0)"
+# The write rule needs the physical path: a symlinked path (macOS /tmp, /var) doesn't match and even note.md is denied.
+check "write rule: the scratch path in the flag is physical (pwd -P) and is the one in the allow rule" "$([[ "$scratch" == "$(cd "$(dirname "$scratch")" && pwd -P)/$(basename "$scratch")" && "$(argv | grep '^--allow-tool=write')" == "--allow-tool=write($scratch/note.md)" ]] && echo 1 || echo 0)"
 
 # Security: Copilot gets no git, no gh, no repo root, no credentials.
 allow="$(argv | grep '^--allow-tool=')"
@@ -35,8 +37,8 @@ check "sec: COPILOT_HOME is fresh inside scratch" "$(yes_if grep -qx "COPILOT_HO
 for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=github-mcp-server --deny-tool=memory; do
   check "sec: copilot gets $f" "$(yes_if has_arg "$f")"
 done
-check "sec: available-tools is exactly view, rg, glob, web_fetch, apply_patch (the only writer)" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch,apply_patch" ]] && echo 1 || echo 0)"
-check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
+check "sec: available-tools is exactly view, rg, glob, web_fetch, create, apply_patch (one writer per model family)" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch,create,apply_patch" ]] && echo 1 || echo 0)"
+check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|edit|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
 check "sec: the login folder under copilot-home can't be read" "$(yes_if has_arg "--deny-tool=read($scratch/copilot-home/**)")"
 check "sec: snapshot has tracked files" "$([[ -f "$snap/repo/README.md" ]] && echo 1 || echo 0)"
 check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$snap/repo/.env.local" ]] && echo 1 || echo 0)"
@@ -88,5 +90,11 @@ check "AC5: brief gives the marker, the heading, 25 lines and 'opinion'" \
   "$(yes_if bash -c 'grep -qF "<!-- advisor: copilot -->" <<< "$1" && grep -qF "Advisor note (Copilot, not reviewed)" <<< "$1" && grep -q "25 lines" <<< "$1" && grep -q opinion <<< "$1"' _ "$brief")"
 check "AC5: brief asks for repo-relative paths and names view, rg and glob" "$(yes_if bash -c 'grep -q "repo-relative" <<< "$1" && grep -q "view, rg and glob" <<< "$1"' _ "$brief")"
 check "AC5: brief says the script posts, not the advisor" "$(yes_if grep -q 'script posts' <<< "$brief")"
+
+mkdir -p "$T/real"; ln -s "$T/real" "$T/linkhome"
+reset; ADVISOR_HOME="$T/linkhome/h" adv start 42 strategy --po-ok >/dev/null
+sc5="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
+check "write rule: an ADVISOR_HOME reached through a symlink still gives a physical scratch path" "$([[ "$sc5" == "$(cd "$T/real" && pwd -P)"/* ]] && echo 1 || echo 0)"
+reset; adv start 42 strategy --po-ok >/dev/null; run_pane >/dev/null
 
 finish
