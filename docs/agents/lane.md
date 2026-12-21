@@ -59,7 +59,9 @@ Run all checks inside the worktree. All must pass before you push.
 bash scripts/verify
 ```
 
-If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly. Playwright no longer reuses a running dev server: it starts its own, and only reuses one when you run it with `E2E_REUSE_SERVER=1` (that server's Supabase target is then not verified).
+If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly.
+
+If your own `PORT=<n> npm run dev` is on the port `PLAYWRIGHT_BASE_URL` points at, `npx playwright test` fails loudly with "is already used". Either point `PLAYWRIGHT_BASE_URL` at a free port so Playwright starts its own server against the local Supabase, or set `E2E_REUSE_SERVER=1` to reuse yours. With reuse, the reused server's Supabase target is NOT verified, so make sure it was started against the local stack.
 
 ## 5. Push and PR
 
