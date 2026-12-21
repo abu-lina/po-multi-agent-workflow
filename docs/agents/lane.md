@@ -59,7 +59,7 @@ Run all checks inside the worktree. All must pass before you push.
 bash scripts/verify
 ```
 
-If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly.
+If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly. Playwright no longer reuses a running dev server: it starts its own, and only reuses one when you run it with `E2E_REUSE_SERVER=1` (that server's Supabase target is then not verified).
 
 ## 5. Push and PR
 
