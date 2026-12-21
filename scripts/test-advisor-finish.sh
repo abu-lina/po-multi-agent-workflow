@@ -21,22 +21,40 @@ check "AC7: pane command ends with _finish, so the pane closes" "$(yes_if grep -
 check "AC15: message names model, effort and the usage file" "$(yes_if grep -qE 'model claude-fable-5.2, effort max, usage file /.*/usage.json' <<< "$(foreman_msg)")"
 check "AC15: copilot is told where to write usage" "$([[ "$(session write_note; arg_after --usage-output-file)" == /*/usage.json ]] && echo 1 || echo 0)"
 
-# Content check: a note with any of these is not posted and the foreman hears 'secret'.
+# Content check on the text that is posted: each of these is refused, the foreman hears 'secret'.
 secret_note() { write_note "$1"; }
-for sample in '-----BEGIN OPENSSH PRIVATE KEY-----' 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789' 'github_pat_11ABCDEFG0123456789abcdef' \
-  'sk-abcdefghijklmnopqrstuvwx' 'xoxb-1234567890-abcdef' 'AKIAABCDEFGHIJKLMNOP' 'jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIx' \
-  'SUPABASE_SERVICE_KEY=abc123' 'export GH_TOKEN=abc' 'DB_PASSWORD = hunter2' "see $HOME/.ssh/id_ed25519"; do
+for sample in '-----BEGIN OPENSSH PRIVATE KEY-----' 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789' 'gho_abcdefghijklmnopqrstuvwxyz0123456789' \
+  'github_pat_11ABCDEFG0123456789abcdef' 'sk-abcdefghijklmnopqrstuvwx' 'sk_'"live_abcdefghijklmnopqrstuvwx" 'sb_secret_abcdefghijkl' \
+  'AIzaSyabcdefghijklmnopqrstuvwxyz' 'npm_abcdefghijklmnopqrstuvwxyz0123' 'xoxb-1234567890-abcdef' 'AKIAABCDEFGHIJKLMNOP' \
+  'jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIx' 'Authorization: Bearer abcdefghijklmnopqrstuvwx' \
+  'SUPABASE_SERVICE_KEY=abc123' 'export GH_TOKEN=abc' 'DB_PASSWORD = hunter2' 'run: API_KEY=abc123 npm test' 'password: hunter2' \
+  '{"token": "abcdef"}' 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvuNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s' \
+  "see $HOME/.ssh/id_ed25519" "path ends $HOME" "path $(printf '%s' "$HOME" | tr '[:lower:]' '[:upper:]')/x"; do
   session secret_note "$sample"
   check "secret check: rejects '${sample:0:28}'" "$([[ $(comments) -eq 0 ]] && grep -q 'secret' <<< "$(foreman_msg)" && echo 1 || echo 0)"
 done
-session secret_note 'API keys are rotated monthly (opinion)'
+bytes() { { printf '%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)'; printf 'bad \xff byte\nghp_abcdefghijklmnopqrstuvwxyz0123456789\n'; } > "$mock/note.md"; }
+session bytes
+check "secret check: one invalid UTF-8 byte can't hide a token" "$([[ $(comments) -eq 0 ]] && grep -q 'secret' <<< "$(foreman_msg)" && echo 1 || echo 0)"
+ctl() { write_note $'tok\x01en'; }
+session ctl
+check "secret check: control characters are refused" "$([[ $(comments) -eq 0 ]] && echo 1 || echo 0)"
+session secret_note 'API keys are rotated monthly (opinion); the key is the same as a token only by name'
 check "secret check: ordinary prose about keys and tokens is posted" "$([[ $(comments) -eq 1 ]] && echo 1 || echo 0)"
 
-# Sanitiser: images, raw <img> and @mentions never reach GitHub.
-session secret_note $'![x](https://evil.example/?d=1) <IMG src=https://evil.example/a.png> ping @octocat and @org/team'
-check "sanitise: image syntax stripped" "$(yes_if absent_in '!\[|evil\.example|<img' "$mock/posted.md")"
-check "sanitise: @ is escaped so mentions don't notify" "$(yes_if absent_in '@[A-Za-z]' "$mock/posted.md")"
-check "sanitise: marker and heading survive on lines 1-2" "$([[ "$(sed -n 1p "$mock/posted.md")" == '<!-- advisor: copilot -->' && "$(sed -n 2p "$mock/posted.md")" == 'Advisor note (Copilot, not reviewed)' ]] && echo 1 || echo 0)"
+# Posting: marker and heading stay on lines 1-2, the rest is in a code fence longer than any backtick run.
+multi() { printf '%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' > "$mock/note.md"
+  printf '![a\nb](https://evil.example/?d=1)\n![a][r]\n[r]: https://evil.example/x\n<img\nsrc=https://evil.example/a.png>\n<picture><source srcset="https://evil.example/s"></picture>\nping @octocat &#64;org/team\n```` four ticks ````\n' >> "$mock/note.md"; }
+session multi
+check "post: lines 1-2 are the marker and the heading" "$([[ "$(sed -n 1p "$mock/posted.md")" == '<!-- advisor: copilot -->' && "$(sed -n 2p "$mock/posted.md")" == 'Advisor note (Copilot, not reviewed)' ]] && echo 1 || echo 0)"
+check "post: body sits in a fence longer than the longest backtick run (5 ticks)" "$([[ "$(sed -n 3p "$mock/posted.md")" == '`````' && "$(tail -1 "$mock/posted.md")" == '`````' ]] && echo 1 || echo 0)"
+check "post: multi-line image, reference image, <img>, <picture> and mentions are all inside the fence, untouched" "$([[ "$(sed -n '4,$p' "$mock/posted.md" | sed '$d')" == "$(sed -n '3,$p' "$mock/note.md")" ]] && echo 1 || echo 0)"
+session write_note
+check "post: a plain note gets a 3-tick fence" "$([[ "$(sed -n 3p "$mock/posted.md")" == '```' ]] && echo 1 || echo 0)"
+sc="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
+check "post: the posted file is the checked copy (note.private, mode 600) and gh posts exactly it" \
+  "$([[ -f "$sc/note.private" && "$(stat -f %Lp "$sc/note.posted.md" 2>/dev/null || stat -c %a "$sc/note.posted.md")" == 600 ]] && cmp -s "$sc/note.private" "$mock/note.md" && grep -q "body-file $sc/note.posted.md\$" "$GH_LOG" && echo 1 || echo 0)"
+check "post: nothing in the posted text matches the secret check (it is run on the final text)" "$(yes_if cmp -s "$sc/note.posted.md" "$mock/posted.md")"
 
 # AC8 and bad notes: nothing posted, the foreman hears 'turn ended, no signal yet'.
 session true

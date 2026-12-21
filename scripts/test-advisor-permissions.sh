@@ -33,7 +33,9 @@ check "sec: COPILOT_HOME is fresh inside scratch" "$(yes_if grep -qx "COPILOT_HO
 for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=github-mcp-server --deny-tool=memory; do
   check "sec: copilot gets $f" "$(yes_if has_arg "$f")"
 done
-check "sec: shell readers are denied (cat grep ls find)" "$(yes_if bash -c 'has_arg "--deny-tool=shell(cat:*)" && has_arg "--deny-tool=shell(grep:*)" && has_arg "--deny-tool=shell(ls:*)" && has_arg "--deny-tool=shell(find:*)"' _)"
+check "sec: available-tools is exactly view, rg, glob, web_fetch" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch" ]] && echo 1 || echo 0)"
+check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|apply_patch|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
+check "sec: the login folder under copilot-home can't be read" "$(yes_if has_arg "--deny-tool=read($scratch/copilot-home/**)")"
 check "sec: snapshot has tracked files" "$([[ -f "$scratch/repo/README.md" ]] && echo 1 || echo 0)"
 check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$scratch/repo/.env.local" ]] && echo 1 || echo 0)"
 check "sec: the script wrote the issue into scratch (gh ran in the script)" "$([[ -s "$scratch/issue.json" ]] && grep -q '^issue view 42 -R acme/proj' "$GH_LOG" && echo 1 || echo 0)"
@@ -80,6 +82,7 @@ check "AC14: override applied" "$([[ "$(arg_after --model)" == claude-sonnet-5.5
 brief="$(argv | grep -x -A200 -- '-i' | tail -n +2)"
 check "AC5: brief gives the marker, the heading, 25 lines and 'opinion'" \
   "$(yes_if bash -c 'grep -qF "<!-- advisor: copilot -->" <<< "$1" && grep -qF "Advisor note (Copilot, not reviewed)" <<< "$1" && grep -q "25 lines" <<< "$1" && grep -q opinion <<< "$1"' _ "$brief")"
+check "AC5: brief asks for repo-relative paths and names view, rg and glob" "$(yes_if bash -c 'grep -q "repo-relative" <<< "$1" && grep -q "view, rg and glob" <<< "$1"' _ "$brief")"
 check "AC5: brief says the script posts, not the advisor" "$(yes_if grep -q 'script posts' <<< "$brief")"
 
 finish
