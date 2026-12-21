@@ -58,27 +58,27 @@ Flags, all present in `copilot --help` (1.0.106): `--available-tools=view,rg,glo
 - Second layer, not the control: `--deny-tool` rules for git, gh, npm, npx, psql, rex, ssh, curl and shells, for `.env*` reads and writes, for writes to the repo copy, for reads of `copilot-home`, for `github-mcp-server`, `githubiq` and `memory`. The only allowed write is `note.md`.
 - The script, not Copilot, reads the issue (`issue.json`) and copies the tracked files of `HEAD` into `scratch/repo` with `git archive`, minus symlinks. Untracked files such as `.env.local` are not there.
 - Confined: file tools stay inside the working directory (the scratch folder) by Copilot's default path check plus `--disallow-temp-dir`. **Unverified:** that `view` refuses absolute paths outside scratch such as `~/.ssh`. Not confined: `web_fetch` can send data to any URL the PO approves; read each URL before you approve.
-- Login: with a fresh `COPILOT_HOME` and `HOME` Copilot may need to log in, and its token may be written as plaintext under `scratch/copilot-home`. **Unverified.** That folder is denied for reads, and `gho_` tokens are in the secret check. If it does land there, add a seeding step and document it here.
+- Login: `COPILOT_HOME` is fresh every run, so Copilot probably asks the PO to log in each time. If it does, the PO logs in inside the advisor pane (the normal Copilot login). No token goes in the repo or the script. The token may sit as plaintext under `scratch/copilot-home`, which is denied for reads, covered by the `gho_` check, and deleted with the scratch folder when the session ends (and on `advisor clear` for a dead pane). **Unverified.** If a login every run is too much, seeding a login into the fresh home is the follow-up; don't store a token in the repo.
 
 **Before the first real advisor job** the PO runs one manual Copilot session in a scratch folder, never the repo, with the flags from `scripts/advisor`. Confirm and write the result here:
 1. `copilot --available-tools=view,rg,glob,web_fetch ... -p "List the exact names of every tool you can call, one per line"` lists only those four.
 2. `view` of an absolute path outside the folder (for example `~/.ssh`) is refused.
-3. Where the login token lands under `copilot-home`, and that login works at all.
+3. Whether Copilot asks for a login with a fresh `COPILOT_HOME`, that logging in inside the pane works, and where the token lands under `copilot-home`.
 4. Chaining (`;`, `>`, `$()`, `|`) can't run anything, because there is no shell.
 
 ## End of session
 
 1. The PO says "done" in the advisor pane. The advisor saves `note.md` and runs `/exit`.
 2. When Copilot exits, the pane runs `scripts/advisor _finish`. It copies `note.md` to a private file (mode 600; a symlink is refused) and checks that copy: first line `<!-- advisor: copilot -->`, second line `Advisor note (Copilot, not reviewed)`, 25 lines or fewer. It then builds the posted text: lines 1 and 2 as they are, then the rest of the note inside a code fence longer than any backtick run in it. Nothing renders in a code block, so images (including multi-line and reference-style ones), HTML and mentions can't fire. The secret check runs on that final text, and `gh issue comment <N> -R <repo> --body-file note.posted.md` posts that same file.
-   - The check refuses invalid UTF-8 (one bad byte would hide a token from BSD grep), control characters, `-----BEGIN`, long base64 lines, tokens (`gh[oprsu]_`, `github_pat_`, `sk-`/`sk_`, `sb_secret_`, `AIza`, `npm_`, `xox`, `AKIA`, `Bearer ...`, `eyJ...`), `KEY`/`TOKEN`/`SECRET`/`PASSWORD` names with `=` or `:` and a value, and the real home folder in any case. The reason shown is `secret`.
+   - The check refuses invalid UTF-8 (one bad byte would hide a token from BSD grep), control characters, `-----BEGIN`, long base64 lines, tokens at a word start (`gh[oprsu]_`, `github_pat_`, `sk-`/`sk_`, `sb_secret_`, `AIza`, `npm_`, `xox`, `AKIA`, `Bearer ...`, `eyJ...`; so `risk-assessment-framework` is fine), `user:pass@host` URLs, `KEY`/`TOKEN`/`SECRET`/`PASSWORD` names with `=` and a value (bullets too), with `: "quoted value"`, or with `: value` when the value has a digit or `_ / + =` (so "passwords: rotate them" posts), and the real home folder in any case. The reason shown is `secret`. A false positive only holds the post back: the note stays under `results/` in the state folder for a hand post.
    - A pattern check can't see base64, hex or other encodings of a secret. That is why the tool allowlist and the scratch confinement are the real control, not this check.
    - Tell the advisor to cite repo-relative paths: an absolute home path in a note is rejected as a secret. The brief says so.
 3. The script types one of these into the foreman pane (fixed words and validated tokens only, never advisor text):
    - `Advisor #N: handoff: advisor note posted on #N (model ..., effort ..., usage file ...)`
    - `Advisor #N: turn ended, no signal yet (no valid note.md: missing|marker|heading|too-long|secret ...)`, the same wording a lane gives
-   - `Advisor #N: copilot exited with status K and wrote no note, model rejected or launch failed`
-   - a post failure names `note.md` so you can post it by hand
-4. The pane closes and the slot is free. The Stop hook is not involved, so lane signals are unchanged.
+   - `Advisor #N: copilot exited with status K and wrote no note, model rejected or launch failed: check the model name '<id>' first` (a bad ID costs a pane)
+   - a post failure names `note.posted.md` so you can post it by hand
+4. The script deletes the whole scratch folder (snapshot, issue, `copilot-home` with any login). It keeps `note.private`, `note.posted.md` and `usage.json` under `results/<issue>-<job>/` in the state folder. The pane closes and the slot is free. The Stop hook is not involved, so lane signals are unchanged.
 
 While an advisor is open it shows in `scripts/lane status` and blocks `scripts/foreman-handover check|run`.
 
@@ -89,4 +89,4 @@ While an advisor is open it shows in `scripts/lane status` and blocks `scripts/f
 3. Run `scripts/advisor note <N> --presented`. It refuses on those issues until the cross-check is recorded. Only then show the note to the PO.
 4. Add one line under the note: `Checked by foreman: claims <n> verified, <n> not verifiable.`
 5. Tell the PO: `Advisor says X. Checked: yes/no. Suggest Y.` Change nothing until the PO answers.
-6. After the session, report the model and usage to the PO. The handoff message names the usage file (`usage.json` in the scratch folder).
+6. After the session, report the model and usage to the PO. The handoff message names the usage file (`usage.json` under `results/`).

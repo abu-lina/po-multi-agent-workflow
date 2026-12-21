@@ -7,15 +7,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 
 reset
 adv start 42 strategy --po-ok >/dev/null
+# The pane deletes the scratch folder when it ends, so keep a copy to inspect.
+scratch="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
+snap="$T/snap"; cp -R "$scratch" "$snap"
 run_pane >/dev/null
 [[ -f "$COPILOT_ARGV" ]] || { echo "FAIL: copilot never ran"; exit 1; }
 
 # AC3: pane label, scratch folder outside the repo, no worktree.
 check "AC3: rex split labels the pane advisor-42-strategy" "$(yes_if grep -q '^split .*--label advisor-42-strategy' "$REX_LOG")"
 check "AC3: pane is not kept open" "$(yes_if absent_in '--keep-open' "$REX_LOG")"
-scratch="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
 case "$(cd "$scratch" 2>/dev/null && pwd -P)/" in "$(cd "$repo" && pwd -P)/"*) inside=1 ;; *) inside=0 ;; esac
-check "AC3: pane cd's into a scratch folder that exists and is outside the repo" "$([[ -d "$scratch" && $inside -eq 0 ]] && echo 1 || echo 0)"
+check "AC3: pane cd's into a scratch folder that exists and is outside the repo" "$([[ -d "$snap" && $inside -eq 0 ]] && echo 1 || echo 0)"
 check "AC3: no worktree created" "$([[ ! -d "$repo/.worktrees" && $(git -C "$repo" worktree list | wc -l) -eq 1 ]] && echo 1 || echo 0)"
 
 # Security: Copilot gets no git, no gh, no repo root, no credentials.
@@ -36,16 +38,17 @@ done
 check "sec: available-tools is exactly view, rg, glob, web_fetch" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch" ]] && echo 1 || echo 0)"
 check "sec: no bash, apply_patch, sql, task or MCP tool is available" "$(yes_if absent_in 'bash|apply_patch|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
 check "sec: the login folder under copilot-home can't be read" "$(yes_if has_arg "--deny-tool=read($scratch/copilot-home/**)")"
-check "sec: snapshot has tracked files" "$([[ -f "$scratch/repo/README.md" ]] && echo 1 || echo 0)"
-check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$scratch/repo/.env.local" ]] && echo 1 || echo 0)"
-check "sec: the script wrote the issue into scratch (gh ran in the script)" "$([[ -s "$scratch/issue.json" ]] && grep -q '^issue view 42 -R acme/proj' "$GH_LOG" && echo 1 || echo 0)"
+check "sec: snapshot has tracked files" "$([[ -f "$snap/repo/README.md" ]] && echo 1 || echo 0)"
+check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$snap/repo/.env.local" ]] && echo 1 || echo 0)"
+check "sec: the script wrote the issue into scratch (gh ran in the script)" "$([[ -s "$snap/issue.json" ]] && grep -q '^issue view 42 -R acme/proj' "$GH_LOG" && echo 1 || echo 0)"
 check "sec: state dir is 700" "$([[ "$(stat -f %Lp "$ADVISOR_HOME" 2>/dev/null || stat -c %a "$ADVISOR_HOME")" == 700 ]] && echo 1 || echo 0)"
 
 # Tracked symlinks are removed from the snapshot; proxy variables pass through env -i when set.
 reset; ln -s /etc/hosts "$repo/link"; git -C "$repo" add link; git -C "$repo" -c user.email=t@t -c user.name=t commit -q -m link
-adv start 42 strategy --po-ok >/dev/null; run_pane >/dev/null
+adv start 42 strategy --po-ok >/dev/null
 sc2="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
 check "sec: a tracked symlink is not in the snapshot" "$([[ ! -e "$sc2/repo/link" && ! -L "$sc2/repo/link" && -f "$sc2/repo/README.md" ]] && echo 1 || echo 0)"
+run_pane >/dev/null
 git -C "$repo" reset -q --hard HEAD~1
 reset; HTTPS_PROXY=http://proxy.example:8080 adv start 42 strategy --po-ok >/dev/null; HTTPS_PROXY=http://proxy.example:8080 bash -c 'cd "$1" && PATH="$2:$PATH" bash "$3" start 0 x' _ "$repo" "$bin" "$ADVISOR" >/dev/null 2>&1
 reset; (cd "$repo" && HTTPS_PROXY=http://proxy.example:8080 PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1); run_pane >/dev/null

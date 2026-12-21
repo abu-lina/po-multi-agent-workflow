@@ -120,7 +120,12 @@ cmd_clear() {
   if [[ "$force" != --force && -n "$have" && "$(pane_state "$st/open/env")" != gone ]]; then
     die "the advisor pane for #$issue is still there (or rex did not answer); close it first, or use --force"
   fi
+  local gone=0 job scratch
+  [[ "$(pane_state "$st/open/env")" == gone ]] && gone=1
+  job="$(env_get JOB "$st/open/env")"; scratch="$(env_get SCRATCH "$st/open/env")"
   rm -rf "$st/open"
+  # Only a dead advisor's folder (snapshot, Copilot login) goes; a live one keeps working.
+  if [[ "$gone" == 1 && "$job" =~ $JOB_RE ]] && safe_path "$scratch" && [[ "$scratch" == "$st/scratch/"* ]]; then rm -rf "$scratch"; fi
   printf 'advisor #%s cleared\n' "$issue"
 }
 
@@ -236,14 +241,19 @@ cmd_start() {
 # A pattern check can't see base64 or hex of a secret; the real control is that Copilot has no shell and
 # can't read outside its scratch folder.
 note_has_secret() {
-  local f="$1" kv='[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Za-z0-9_"'"'"']*[[:space:]]*[=:][[:space:]]*["'"'"']?[^[:space:]"'"'"']'
+  local f="$1" q="[\"']" name='[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)'
+  # A token prefix only counts at a word start, so "risk-assessment-framework" is not an sk- key.
+  local tok='(^|[^A-Za-z0-9])(gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk[-_][A-Za-z0-9_-]{16,}|sb_secret_[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,})'
   iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || return 0
   LC_ALL=C grep -aq $'[\x01-\x08\x0b-\x1f\x7f]' "$f" && return 0
-  LC_ALL=C grep -aqE -e '-----BEGIN' -e '^[A-Za-z0-9+/=]{60,}$' \
-    -e 'gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk[-_][A-Za-z0-9_-]{16,}|sb_secret_[A-Za-z0-9_-]{8,}' \
-    -e 'AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}' \
-    -e 'Bearer[[:space:]]+[A-Za-z0-9._~+/-]{16,}|eyJ[A-Za-z0-9_-]{8,}' "$f" && return 0
-  LC_ALL=C grep -aqiE -e "$kv" "$f" && return 0
+  LC_ALL=C grep -aqE -e '-----BEGIN' -e '^[A-Za-z0-9+/=]{60,}$' -e "$tok" \
+    -e '(^|[^A-Za-z0-9])Bearer[[:space:]]+[A-Za-z0-9._~+/-]{16,}' \
+    -e '://[^/[:space:]@:]+:[^/[:space:]@]+@' "$f" && return 0
+  # NAME=value (any value), NAME: "quoted value", NAME: value that has a digit or _ / + =. Prose like
+  # "passwords: rotate them" passes.
+  LC_ALL=C grep -aqiE -e "${name}[A-Za-z0-9_]*${q}?[[:space:]]*=[[:space:]]*${q}?[^[:space:]\"']" \
+    -e "${name}[A-Za-z0-9_]*${q}?[[:space:]]*:[[:space:]]*${q}[^\"']{4,}" \
+    -e "${name}[A-Za-z0-9_]*${q}?[[:space:]]*:[[:space:]]*[^[:space:]\"']*[0-9_/+=]" "$f" && return 0
   LC_ALL=C grep -aqiF -e "$HOME" "$f"
 }
 
@@ -272,9 +282,14 @@ cmd__finish() {
   # Release the one-at-a-time slot first so nothing below can leave it held.
   rm -rf "$st/open"
 
-  # Check and post one private copy (umask 077): no gap between the check and the post.
-  note="$scratch/note.md"; local priv="$scratch/note.private" posted="$scratch/note.posted.md"
-  rm -f "$priv" "$posted"
+  # Check and post one private copy (umask 077): no gap between the check and the post. The copy,
+  # the posted file and the usage file live in $st/results, so the whole scratch folder (with the
+  # Copilot login under copilot-home) can be deleted below.
+  local res="$st/results/$issue-$job"
+  mkdir -p "$res" || die "could not create $res"
+  note="$scratch/note.md"; local priv="$res/note.private" posted="$res/note.posted.md"
+  rm -f "$priv" "$posted" "$res/usage.json"
+  [[ -f "$scratch/usage.json" && ! -L "$scratch/usage.json" ]] && cp "$scratch/usage.json" "$res/usage.json"
   if [[ ! -f "$note" || -L "$note" ]]; then
     reason=missing
   elif ! cat "$note" > "$priv"; then
@@ -289,18 +304,20 @@ cmd__finish() {
     reason=secret
   fi
 
-  tail="model $model, effort $effort, usage file $scratch/usage.json"
+  tail="model $model, effort $effort, usage file $res/usage.json"
   if [[ -n "$reason" && "$reason" == missing && "$rc" != 0 ]]; then
-    msg="Advisor #$issue: copilot exited with status $rc and wrote no note, model rejected or launch failed ($tail)"
+    msg="Advisor #$issue: copilot exited with status $rc and wrote no note, model rejected or launch failed: check the model name '$model' first ($tail)"
   elif [[ -n "$reason" ]]; then
     msg="Advisor #$issue: turn ended, no signal yet (no valid note.md: $reason; $tail)"
   elif gh issue comment "$issue" -R "$repo" --body-file "$posted" >/dev/null 2>&1; then
     msg="Advisor #$issue: handoff: advisor note posted on #$issue ($tail)"
   else
-    msg="Advisor #$issue: turn ended, no signal yet (note.md is valid but gh could not post it; post it by hand: $note; $tail)"
+    msg="Advisor #$issue: turn ended, no signal yet (note.md is valid but gh could not post it; post it by hand: $posted; $tail)"
   fi
   msg="${msg:0:299}"
   rex send -s "$sid" -b "$fb" "$msg" 2>/dev/null && rex send-key -s "$sid" -b "$fb" enter 2>/dev/null
+  # The scratch folder holds the snapshot, the issue and the Copilot login: delete it all.
+  rm -rf "$scratch"
   return 0
 }
 

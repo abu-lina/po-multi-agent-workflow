@@ -12,7 +12,7 @@ session() { reset; "$@"; adv start 42 strategy --po-ok >/dev/null; run_pane >/de
 # AC5, AC6, AC7: a valid note is posted once, by the script, pinned to the repo.
 session write_note
 check "AC6: exactly one gh issue comment" "$([[ $(comments) -eq 1 ]] && echo 1 || echo 0)"
-check "AC6: posted by the script with -R and --body-file note.md" "$(yes_if grep -qE '^issue comment 42 -R acme/proj --body-file .*/scratch/42-strategy/note\.posted\.md$' "$GH_LOG")"
+check "AC6: posted by the script with -R and --body-file note.md" "$(yes_if grep -qE '^issue comment 42 -R acme/proj --body-file .*/results/42-strategy/note\.posted\.md$' "$GH_LOG")"
 check "AC6: no label, assignee, body or edit call" "$(yes_if absent_in '^(issue (edit|close)|label|api|pr )' "$GH_LOG")"
 check "AC7: foreman pane gets 'handoff: advisor note posted on #42'" "$(yes_if grep -q '^send -s ses1 -b blk1 Advisor #42: handoff: advisor note posted on #42' "$REX_LOG")"
 check "AC7: Enter is sent after the message" "$(yes_if grep -q '^send-key -s ses1 -b blk1 enter' "$REX_LOG")"
@@ -28,7 +28,7 @@ for sample in '-----BEGIN OPENSSH PRIVATE KEY-----' 'token ghp_abcdefghijklmnopq
   'AIzaSyabcdefghijklmnopqrstuvwxyz' 'npm_abcdefghijklmnopqrstuvwxyz0123' 'xoxb-1234567890-abcdef' 'AKIAABCDEFGHIJKLMNOP' \
   'jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIx' 'Authorization: Bearer abcdefghijklmnopqrstuvwx' \
   'SUPABASE_SERVICE_KEY=abc123' 'export GH_TOKEN=abc' 'DB_PASSWORD = hunter2' 'run: API_KEY=abc123 npm test' 'password: hunter2' \
-  '{"token": "abcdef"}' 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvuNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s' \
+  '{"token": "abcdef"}' '- API_KEY = foo' 'clone https://user:pass@host.example/x' 'x risk sk-abcdefghijklmnopqrstuvwx' 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvuNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s' \
   "see $HOME/.ssh/id_ed25519" "path ends $HOME" "path $(printf '%s' "$HOME" | tr '[:lower:]' '[:upper:]')/x"; do
   session secret_note "$sample"
   check "secret check: rejects '${sample:0:28}'" "$([[ $(comments) -eq 0 ]] && grep -q 'secret' <<< "$(foreman_msg)" && echo 1 || echo 0)"
@@ -39,8 +39,22 @@ check "secret check: one invalid UTF-8 byte can't hide a token" "$([[ $(comments
 ctl() { write_note $'tok\x01en'; }
 session ctl
 check "secret check: control characters are refused" "$([[ $(comments) -eq 0 ]] && echo 1 || echo 0)"
-session secret_note 'API keys are rotated monthly (opinion); the key is the same as a token only by name'
-check "secret check: ordinary prose about keys and tokens is posted" "$([[ $(comments) -eq 1 ]] && echo 1 || echo 0)"
+# Realistic prose must post: token-like words inside ordinary words, URLs, file:line refs, talk about secrets.
+for prose in 'risk-assessment-framework-for-growth is the plan (opinion)' 'Skills-based-hiring-and-task_manager_for-research-teams' \
+  'See https://github.com/abu-lina/uflow/issues/1215#issuecomment-7917945496 and scripts/advisor:120, docs/agents/foreman.md:62' \
+  'Passwords: rotate them quarterly. Tokens are short-lived; keys should live in a vault.' 'The `@/` alias maps to src; ask @maintainers (opinion)' \
+  'API keys are rotated monthly (opinion); a key is not a token' 'The tokenizer.ts:42 and keys.md:7 files explain the password policy' \
+  'Our JWT eyes-only policy; the Bearer scheme is what the API uses' 'NPM packages, AKIAs and xoxo emoji are not secrets'; do
+  session secret_note "$prose"
+  check "prose passes: '${prose:0:34}...'" "$([[ $(comments) -eq 1 ]] && echo 1 || echo 0)"
+done
+
+# End of session: the whole scratch folder (snapshot, issue, Copilot login) is deleted; results are kept.
+reset; write_note; adv start 42 strategy --po-ok >/dev/null
+sc3="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy' | head -1)"; mkdir -p "$sc3/copilot-home"; echo gho_x > "$sc3/copilot-home/hosts.json"
+run_pane >/dev/null
+check "cleanup: scratch folder (with copilot-home) is gone after finish" "$([[ ! -e "$sc3" ]] && echo 1 || echo 0)"
+check "cleanup: usage file is kept under results" "$(yes_if bash -c 'find "$1" -path "*/results/42-strategy/usage.json" | grep -q .' _ "$ADVISOR_HOME")"
 
 # Posting: marker and heading stay on lines 1-2, the rest is in a code fence longer than any backtick run.
 multi() { printf '%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' > "$mock/note.md"
@@ -51,10 +65,10 @@ check "post: body sits in a fence longer than the longest backtick run (5 ticks)
 check "post: multi-line image, reference image, <img>, <picture> and mentions are all inside the fence, untouched" "$([[ "$(sed -n '4,$p' "$mock/posted.md" | sed '$d')" == "$(sed -n '3,$p' "$mock/note.md")" ]] && echo 1 || echo 0)"
 session write_note
 check "post: a plain note gets a 3-tick fence" "$([[ "$(sed -n 3p "$mock/posted.md")" == '```' ]] && echo 1 || echo 0)"
-sc="$(grep -o 'cd [^ ]*' "$mock/pane_cmd" | head -1 | cut -d' ' -f2- | tr -d '\\')"
+res="$(find "$ADVISOR_HOME" -type d -path '*/results/42-strategy' | head -1)"
 check "post: the posted file is the checked copy (note.private, mode 600) and gh posts exactly it" \
-  "$([[ -f "$sc/note.private" && "$(stat -f %Lp "$sc/note.posted.md" 2>/dev/null || stat -c %a "$sc/note.posted.md")" == 600 ]] && cmp -s "$sc/note.private" "$mock/note.md" && grep -q "body-file $sc/note.posted.md\$" "$GH_LOG" && echo 1 || echo 0)"
-check "post: nothing in the posted text matches the secret check (it is run on the final text)" "$(yes_if cmp -s "$sc/note.posted.md" "$mock/posted.md")"
+  "$([[ -f "$res/note.private" && "$(stat -f %Lp "$res/note.posted.md" 2>/dev/null || stat -c %a "$res/note.posted.md")" == 600 ]] && cmp -s "$res/note.private" "$mock/note.md" && grep -q "body-file $res/note.posted.md\$" "$GH_LOG" && echo 1 || echo 0)"
+check "post: nothing in the posted text matches the secret check (it is run on the final text)" "$(yes_if cmp -s "$res/note.posted.md" "$mock/posted.md")"
 
 # AC8 and bad notes: nothing posted, the foreman hears 'turn ended, no signal yet'.
 session true
@@ -77,7 +91,7 @@ check "post failure -> slot still released" "$([[ -z "$(adv list)" ]] && echo 1 
 
 # Item 8: a rejected launch is reported as such, not as 'no signal'.
 reset; adv start 42 strategy --po-ok >/dev/null; echo 2 > "$mock/rc"; run_pane >/dev/null
-check "rejected model: copilot exit 2 with no note -> 'model rejected'" "$(yes_if grep -q 'copilot exited with status 2 and wrote no note, model rejected' <<< "$(foreman_msg)")"
+check "rejected model: copilot exit 2 with no note -> 'model rejected', check the model name first" "$(yes_if grep -q "status 2 and wrote no note, model rejected or launch failed: check the model name 'claude-fable-5.2' first" <<< "$(foreman_msg)")"
 
 # Hostile note text never reaches the foreman pane; the message is one short printable line.
 reset; printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' $'rm -rf / \e[2J' > "$mock/note.md"

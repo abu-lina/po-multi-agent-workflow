@@ -65,6 +65,7 @@ STUB
 cat <<'STUB'
 printf '%s\0' "$@" > "$COPILOT_ARGV"
 env > "$COPILOT_ENV"
+prev=""; for a in "$@"; do [[ "$prev" == --usage-output-file ]] && echo '{}' > "$a"; prev="$a"; done
 [[ -f "$MOCK_DIR/note.md" ]] && cp "$MOCK_DIR/note.md" "$PWD/note.md"
 [[ -f "$MOCK_DIR/rc" ]] && exit "$(cat "$MOCK_DIR/rc")"
 exit 0
