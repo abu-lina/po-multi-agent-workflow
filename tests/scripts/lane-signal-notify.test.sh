@@ -170,7 +170,7 @@ got_fallback="$(cat "$rex_log" 2>/dev/null || echo "")"
 check "fallback: rex send called when .lane-signal absent" "$([ -n "$got_fallback" ] && echo 1 || echo 0)"
 check "fallback: message contains Lane #42" "$(echo "$got_fallback" | grep -q 'Lane #42' && echo 1 || echo 0)"
 check "fallback: message contains branch" "$(echo "$got_fallback" | grep -q "$branch_name" && echo 1 || echo 0)"
-check "fallback: message contains 'lane stopped without a valid signal'" "$(echo "$got_fallback" | grep -q 'lane stopped without a valid signal' && echo 1 || echo 0)"
+check "fallback: message contains 'no signal yet', not blocked:" "$(echo "$got_fallback" | grep -q 'no signal yet (may be waiting on reviewers)' && ! echo "$got_fallback" | grep -q 'blocked:' && echo 1 || echo 0)"
 rm -rf "$d10"
 
 # Test 11: fallback absent-signal with missing FOREMAN_BLOCK — silent exit, no rex call

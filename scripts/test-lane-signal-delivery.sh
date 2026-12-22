@@ -29,7 +29,8 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$stub/gh"
 chmod +x "$stub/rex" "$stub/gh"
 export REX_LOG="$stub/rex.log"
 
-BLOCKED='Lane #88: blocked: lane stopped without a valid signal'
+BLOCKED='Lane #88: blocked: lane stopped without a valid signal, branch: fix/88-slug, last commit: init'
+NO_SIGNAL='Lane #88: no signal yet (may be waiting on reviewers), branch: fix/88-slug, last commit: init'
 
 # A main repo with one lane worktree, so both the hook and `lane status` see it.
 new_lane() {
@@ -57,20 +58,21 @@ stop
 check "AC1: first-turn blocked: signal reaches the foreman pane" "$(yes_if [ "$(count 'Lane #88: blocked: need a secret')" -eq 1 ])"
 check "AC1: handoff: signal reaches the foreman pane on each later turn" "$(yes_if [ "$(count 'Lane #88: handoff: PR #9 ready for review')" -eq 2 ])"
 
-# AC2: a turn with no signal sends the blocked message, on the second and later turns too
+# AC2: a turn with no signal sends "no signal yet", on every such turn, including after a handoff
 new_lane ac2
 stop
 stop
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 stop
 stop
-check "AC2: every no-signal turn sends the blocked message" "$(yes_if [ "$(count "$BLOCKED")" -eq 3 ])"
+check "AC2: every no-signal turn sends no signal yet with branch and last commit" "$(yes_if [ "$(count "$NO_SIGNAL")" -eq 3 ])"
+check "AC2: a no-signal turn never says blocked:" "$(yes_if not grep -q 'blocked:' "$REX_LOG")"
 
 # AC3: a signal outside the vocabulary sends the blocked message, not silence
 new_lane ac3
 echo "done: all good" > "$lane/.lane-signal"
 stop
-check "AC3: off-vocabulary signal sends the blocked message" "$(yes_if [ "$(count "$BLOCKED")" -eq 1 ])"
+check "AC3: off-vocabulary signal sends the blocked message with branch and last commit" "$(yes_if [ "$(count "$BLOCKED")" -eq 1 ])"
 check "AC3: off-vocabulary text is not typed into the foreman pane" "$(yes_if not grep -q 'done: all good' "$REX_LOG")"
 
 # AC4: rex send fails -> UNDELIVERED in lane status, .lane-signal not moved
