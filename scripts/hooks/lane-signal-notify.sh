@@ -10,7 +10,8 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [[ "$root" == */.worktrees/* ]] || exit 0
 [[ -f "$root/.env.lane" ]] || exit 0
 
-mark_undelivered() { { printf '%s\n' "$1" > "$root/.lane-signal-undelivered"; } 2>/dev/null; }
+# rm the old file, then noclobber (O_EXCL) so a symlink planted in its place is never written through.
+mark_undelivered() { { rm -f "$root/.lane-signal-undelivered"; (set -C; printf '%s\n' "$1" > "$root/.lane-signal-undelivered"); } 2>/dev/null; }
 
 _get_env() { grep -m1 "^${1}=" "$2" 2>/dev/null | cut -d= -f2-; }
 ISSUE="$(_get_env ISSUE "$root/.env.lane")"
@@ -28,29 +29,28 @@ signal=""
 # Cap what an agent can type into the foreman pane.
 signal="${signal:0:200}"
 
+# Only a valid signal carries agent-written text; branch and commit subject never reach the pane.
 if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
   msg="Lane #$ISSUE: $signal"
+elif [[ -f "$root/.lane-signal" ]]; then
+  msg="Lane #$ISSUE: blocked: lane stopped without a valid signal"
 else
-  branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -dc '[:print:]')"
-  last_commit="$(git -C "$root" log -1 --format='%s' 2>/dev/null | tr -dc '[:print:]')"
-  status="blocked: lane stopped without a valid signal"
-  [[ -f "$root/.lane-signal" ]] || status="no signal yet (may be waiting on reviewers)"
-  msg="Lane #$ISSUE: $status, branch: $branch, last commit: ${last_commit:0:100}"
+  msg="Lane #$ISSUE: no signal yet (may be waiting on reviewers)"
 fi
-msg="${msg:0:300}"  # the branch name is agent-controlled too
 
 # On a failed send, keep .lane-signal so the next turn retries it.
 rex send -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" "$msg" 2>/dev/null ||
   { mark_undelivered "rex send failed: $msg"; exit 0; }
 # The text is in the pane now, so a failed Enter still consumes the signal; retrying would type it twice.
-if rex send-key -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" enter 2>/dev/null; then
+if rex send-key -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" enter 2>/dev/null ||
+  rex send-key -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" enter 2>/dev/null; then
   rm -f "$root/.lane-signal-undelivered"
 else
   mark_undelivered "rex send-key failed, typed but not submitted: $msg"
 fi
 
 # On handoff, append a Final Summary section to .lane-notes.md for the foreman.
-if [[ "$signal" == handoff:* && -f "$root/.lane-notes.md" ]]; then
+if [[ "$signal" == handoff:* && -f "$root/.lane-notes.md" && ! -L "$root/.lane-notes.md" ]]; then
   {
     printf '\n## Final Summary\n\n'
     printf -- '- **Outcome:** %s\n' "$signal"
@@ -60,5 +60,5 @@ fi
 # Consume a delivered signal; if mv fails, rm it so the next Stop doesn't redeliver it.
 [[ -f "$root/.lane-signal" ]] || exit 0
 mv "$root/.lane-signal" "$root/.lane-signal-sent" 2>/dev/null ||
-  { rm -f "$root/.lane-signal"; : > "$root/.lane-signal-sent"; } 2>/dev/null
+  { rm -f "$root/.lane-signal" "$root/.lane-signal-sent"; (set -C; : > "$root/.lane-signal-sent"); } 2>/dev/null
 exit 0

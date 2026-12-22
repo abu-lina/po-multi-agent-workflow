@@ -40,11 +40,11 @@ stop() { (cd "$lane" && PATH="$stub:$PATH" bash "$HOOK" < /dev/null); }
 sends() { grep -c '^send -s ses1 -b blk1 ' "$REX_LOG"; }
 sent_text() { grep -qF -- "send -s ses1 -b blk1 $1" "$REX_LOG"; }
 
-# AC1: turn ends with no signal -> no signal yet message with branch and last commit
+# AC1: turn ends with no signal -> no signal yet message, no agent-written text
 new_lane ac1
 stop
 check "AC1: no signal -> one message sent" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
-check "AC1: no signal -> no signal yet wording with branch and last commit" "$(sent_text 'Lane #63: no signal yet (may be waiting on reviewers), branch: fix/63-slug, last commit: last thing' && echo 1 || echo 0)"
+check "AC1: no signal -> no signal yet wording without branch or last commit" "$(grep -qxF 'send -s ses1 -b blk1 Lane #63: no signal yet (may be waiting on reviewers)' "$REX_LOG" && echo 1 || echo 0)"
 
 # AC3: no-signal message sent, then handoff written -> handoff delivered
 echo "handoff: PR #99 ready for review" > "$lane/.lane-signal"

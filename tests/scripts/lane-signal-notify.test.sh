@@ -169,7 +169,7 @@ MOCK_TOPLEVEL="$d10/.worktrees/42-slug" bash "$HOOK" <<< ""
 got_fallback="$(cat "$rex_log" 2>/dev/null || echo "")"
 check "fallback: rex send called when .lane-signal absent" "$([ -n "$got_fallback" ] && echo 1 || echo 0)"
 check "fallback: message contains Lane #42" "$(echo "$got_fallback" | grep -q 'Lane #42' && echo 1 || echo 0)"
-check "fallback: message contains branch" "$(echo "$got_fallback" | grep -q "$branch_name" && echo 1 || echo 0)"
+check "fallback: message does not contain branch" "$(echo "$got_fallback" | grep -q "$branch_name" && echo 0 || echo 1)"
 check "fallback: message contains 'no signal yet', not blocked:" "$(echo "$got_fallback" | grep -q 'no signal yet (may be waiting on reviewers)' && ! echo "$got_fallback" | grep -q 'blocked:' && echo 1 || echo 0)"
 rm -rf "$d10"
 
