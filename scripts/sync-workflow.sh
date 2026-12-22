@@ -5,27 +5,8 @@
 #   bash scripts/sync-workflow.sh           # update synced files only
 #   bash scripts/sync-workflow.sh --init    # first-time setup: also copy init-only files
 #
-# SYNCED files are overwritten on every run (process improvements propagate):
-#   docs/agents/lane.md
-#   docs/agents/foreman.md
-#   docs/agents/pr-loop.md
-#   docs/agents/triage.md
-#   docs/agents/diagnosing-bugs.md
-#   docs/agents/skills.md
-#   scripts/lane
-#   scripts/lane.sh
-#   scripts/review-bundle
-#   scripts/foreman-handover
-#   .claude/settings.json
-#   .claude/hooks/fixed-proof-gate.sh
-#   .claude/hooks/post-write-check.sh
-#   .claude/hooks/on-stop-nudge.sh
-#   .claude/hooks/foreman-no-code-gate.sh
-#   .claude/hooks/foreman-no-read-src-gate.sh
-#   .claude/hooks/lib/tool-paths.sh
-#   scripts/hooks/tests/tool-paths-gates.test.sh
-#   scripts/hooks/lane-signal-notify.sh
-#   scripts/sync-workflow.sh
+# SYNCED files are overwritten on every run (process improvements propagate).
+# The list is the SYNC_FILES array below; it is the only copy.
 #
 # INIT-ONLY files are copied only on --init (never overwritten after that):
 #   docs/agents/review.md
@@ -51,10 +32,13 @@ SYNC_FILES=(
   docs/agents/triage.md
   docs/agents/diagnosing-bugs.md
   docs/agents/skills.md
+  docs/agents/advisor.md
+  docs/agents/supported-agents.md
   scripts/lane
   scripts/lane.sh
   scripts/review-bundle
   scripts/foreman-handover
+  scripts/advisor
   .claude/settings.json
   .claude/hooks/fixed-proof-gate.sh
   .claude/hooks/post-write-check.sh
@@ -108,6 +92,10 @@ copy_file() {
   echo "  updated $1"
 }
 
+for f in "${SYNC_FILES[@]}"; do
+  [[ -f "$tmpdir/template/$f" ]] || { echo "template missing $f" >&2; exit 1; }
+done
+
 echo "Syncing workflow files..."
 for f in "${SYNC_FILES[@]}"; do
   copy_file "$f"
@@ -141,5 +129,4 @@ echo "scripts/verify, and the init-only docs. Edit those files for your project.
 
 }
 
-main "$@"
-exit
+main "$@"; exit $?
