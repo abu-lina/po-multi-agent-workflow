@@ -73,7 +73,7 @@ active_lanes() {
     [[ -f "$d/.lane-signal" ]] && printf ' and has an unread .lane-signal'
     printf '\n'
   done
-  # An advisor pane lives in this Rex session too and dies with it.
+  # An open advisor (a scratch folder and a slot, no pane) blocks the session end too.
   bash "$(dirname "${BASH_SOURCE[0]}")/advisor" list 2>/dev/null | clean_records_nl
 }
 
