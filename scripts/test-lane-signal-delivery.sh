@@ -132,12 +132,19 @@ link_to ac7s .lane-signal-sent
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 stop
 check "AC7: symlinked .lane-signal-sent target is unchanged" "$(yes_if unchanged ac7s)"
+new_lane ac7sd
+mkdir "$tmp/ac7sd.dir"
+ln -s "$tmp/ac7sd.dir" "$lane/.lane-signal-sent"
+echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
+stop
+check "AC7: .lane-signal-sent linked to a directory leaves the directory empty" "$(yes_if [ -z "$(ls -A "$tmp/ac7sd.dir")" ])"
 
 # AC8: send works, Enter fails -> retry Enter once before marking UNDELIVERED
 new_lane ac8a
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 REX_KEY_FAIL=1 stop
 check "AC8: Enter that fails once is retried" "$(yes_if [ "$(grep -c '^send-key' "$REX_LOG")" -eq 2 ])"
+check "AC8: Enter retry does not retype the message" "$(yes_if [ "$(count 'Lane #88: handoff: PR #9 ready for review')" -eq 1 ])"
 check "AC8: Enter that works on retry leaves the lane delivered" "$(yes_if not undelivered)"
 new_lane ac8b
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
