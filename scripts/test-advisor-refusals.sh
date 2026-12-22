@@ -46,7 +46,7 @@ adv clear 42 >/dev/null
 reset
 (cd "$repo" && MOCK_GH_SLOW=2 PATH="$bin:$PATH" exec bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1) &
 pid=$!
-sleep 1
+for _ in $(seq 1 100); do [[ -n "$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-*' 2>/dev/null | head -1)" ]] && break; sleep 0.1; done
 kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 check "trap: TERM during start leaves no lock" "$([[ -z "$(adv list)" && ! -d "$(find "$ADVISOR_HOME" -name open -type d 2>/dev/null | head -1)" ]] && echo 1 || echo 0)"
 mkdir -p "$ADVISOR_HOME"/x; st="$(dirname "$(find "$ADVISOR_HOME" -type d -name scratch | head -1)")"

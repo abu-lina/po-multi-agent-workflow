@@ -71,7 +71,9 @@ out="$(printf 'evil.com\n\n%s\n' "$TEST_TOKEN" | adv token)"; rc=$?
 check "S3: an invalid host at token time is rejected and nothing is stored" "$([[ $rc -ne 0 && ! -e "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE" ]] && echo 1 || echo 0)"
 out="$(printf 'corp.example.com\n\n%s\n' "$TEST_TOKEN" | ADVISOR_HOST_RE='^corp\.example\.com$' adv token)"; rc=$?
 check "R1: ADVISOR_HOST_RE no longer exists: another host is rejected at token time, nothing stored" "$([[ $rc -ne 0 && ! -e "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE" ]] && echo 1 || echo 0)"
-check "R1: the script has no host-pattern override and no -hostre item at all" "$(yes_if bash -c '! grep -qE "ADVISOR_HOST_RE|hostre" "$1"' _ "$ADVISOR")"
+check "R1: the script has no host-pattern override and never reads a -hostre item (one cleanup line for the old item is allowed)" "$(yes_if bash -c '! grep -q "ADVISOR_HOST_RE" "$1" && [[ "$(grep -c hostre "$1")" -eq 1 ]] && grep hostre "$1" | grep -q "old"' _ "$ADVISOR")"
+reset; printf 'x\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-hostre"; adv token --forget >/dev/null
+check "round3: token --forget also deletes an old -hostre item" "$([[ -z "$(ls "$mock/keychain")" ]] && echo 1 || echo 0)"
 reset; out="$(printf 'acme.ghe.com\n\n%s\n' "$TEST_TOKEN" | COPILOT_GH_HOST=other.ghe.com adv token)"
 check "S3: the token step has no COPILOT_GH_HOST default" "$([[ "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host")" == acme.ghe.com ]] && ! grep -q 'other.ghe.com' <<< "$out" && echo 1 || echo 0)"
 
@@ -92,7 +94,10 @@ check "C1: a retry closes the session without posting again" "$([[ $(comments) -
 # C2: TERM during start exits (130) and leaves no scratch or lock; it doesn't carry on into the next steps.
 reset
 (cd "$repo" && MOCK_GH_SLOW=2 PATH="$bin:$PATH" exec bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1) &
-pid=$!; sleep 1; kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=$?
+pid=$!
+# Wait until start has built its scratch folder (the traps are set by then), however slow the machine is.
+for _ in $(seq 1 100); do [[ -n "$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-*' 2>/dev/null | head -1)" ]] && break; sleep 0.1; done
+kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=$?
 sleep 3
 check "C2: TERM during start exits with 130" "$([[ $rc -eq 130 ]] && echo 1 || echo 0)"
 check "C2: nothing carries on after TERM: copilot never ran, no lock, no scratch folder, no env file" "$([[ $(calls) -eq 0 && -z "$(find "$ADVISOR_HOME" -name open -type d)" && -z "$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-*')" ]] && echo 1 || echo 0)"
@@ -125,7 +130,7 @@ check "extra: the script clears tracing and shell-option variables near the top"
 reset; adv start 42 strategy --po-ok >/dev/null; sc="$(scratch_of)"
 check "extra: copilot gets TMPDIR inside the scratch folder and core dumps are off" "$([[ -d "$sc/tmp" ]] && grep -qx "TMPDIR=$sc/tmp" "$COPILOT_ENV" && grep -q 'ulimit -c 0' "$ADVISOR" && echo 1 || echo 0)"
 # Concurrent turns: a second ask while one runs is refused; a stale lock does not block.
-mkdir "$(dirname "$(open_env)")/turn.lock"; bash -c 'exec -a advisor-fake sleep 30' & slp=$!; echo "$slp" > "$(dirname "$(open_env)")/turn.lock/pid"
+mkdir "$(dirname "$(open_env)")/turn.lock"; bash -c 'exec -a "bash /x/scripts/advisor ask 42" sleep 30' & slp=$!; echo "$slp" > "$(dirname "$(open_env)")/turn.lock/pid"
 out="$(adv ask 42 again)"; rc=$?
 check "extra: a second ask while a turn runs is refused" "$([[ $rc -ne 0 ]] && grep -qi 'already running' <<< "$out" && echo 1 || echo 0)"
 adv clear 42 >/dev/null; sleep 0.5
@@ -136,6 +141,12 @@ reset; adv start 42 strategy --po-ok >/dev/null; mkdir "$(dirname "$(open_env)")
 adv clear 42 >/dev/null; sleep 0.3
 check "R-opt: clear does not kill an unrelated process named in a stale lock" "$(kill -0 "$other" 2>/dev/null && echo 1 || echo 0)"
 kill "$other" 2>/dev/null
+# The worktree name contains 'advisor' too: a process like that must not be killed (only `advisor start|ask`).
+reset; adv start 42 strategy --po-ok >/dev/null; mkdir "$(dirname "$(open_env)")/turn.lock"
+bash -c 'exec -a "node vitest uflow-1222-headless-advisor" sleep 30' & wt=$!; echo "$wt" > "$(dirname "$(open_env)")/turn.lock/pid"
+adv clear 42 >/dev/null; sleep 0.3
+check "round3: a process whose command line only contains headless-advisor is not killed" "$(kill -0 "$wt" 2>/dev/null && echo 1 || echo 0)"
+kill "$wt" 2>/dev/null
 reset; adv start 42 strategy --po-ok >/dev/null; mkdir "$(dirname "$(open_env)")/turn.lock"; echo 999999 > "$(dirname "$(open_env)")/turn.lock/pid"
 adv ask 42 again >/dev/null; rc=$?
 check "extra: a stale turn lock (dead pid) does not block ask" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
@@ -209,11 +220,11 @@ chmod -R 700 "$ADVISOR_HOME"/*/scratch/*/locked 2>/dev/null; rm -rf "$ADVISOR_HO
 
 # Cross-check bound to the note hash; --presented refuses during a turn; note prints the full hash.
 reset; printf '{"labels":[{"name":"P1"}]}' > "$mock/issue.json"; write_note; adv start 42 strategy --po-ok >/dev/null
-adv note 42 --cross-checked >/dev/null
+cc 42 >/dev/null
 printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' 'a second draft' > "$(scratch_of)/note.md"
 out="$(adv note 42 --presented)"; rc=$?
 check "R-opt: a note changed after the cross-check needs a new cross-check" "$([[ $rc -ne 0 ]] && grep -q 'cross-check' <<< "$out" && echo 1 || echo 0)"
-adv note 42 --cross-checked >/dev/null
+cc 42 >/dev/null
 check "R-opt: after re-checking the new draft, --presented works" "$(yes_if grep -q 'may be presented' <<< "$(adv note 42 --presented)")"
 out="$(adv note 42)"
 check "R-opt: note prints the full 64-character hash" "$(yes_if grep -qE 'note hash: [0-9a-f]{64}' <<< "$out")"
@@ -222,5 +233,20 @@ out="$(adv note 42 --presented)"; rc=$?
 check "R-opt: --presented is refused while a turn is running" "$([[ $rc -ne 0 ]] && grep -qi 'turn is running' <<< "$out" && echo 1 || echo 0)"
 rm -rf "$(dirname "$(open_env)")/turn.lock"; adv clear 42 >/dev/null
 check "R-opt: the unset comment says it doesn't undo what bash already read" "$(yes_if bash -c 'head -30 "$1" | grep -qi "already read"' _ "$ADVISOR")"
+
+# Round 3: --cross-checked takes the sha that `note` prints and refuses during a turn; one shared deny-host class.
+reset; printf '{"labels":[{"name":"P1"}]}' > "$mock/issue.json"; write_note; adv start 42 strategy --po-ok >/dev/null
+out="$(adv note 42 --cross-checked)"; rc=$?
+check "round3: --cross-checked without a sha is refused" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+out="$(adv note 42 --cross-checked 0000000000000000000000000000000000000000000000000000000000000000)"; rc=$?
+check "round3: --cross-checked with a sha that isn't the note's is refused and records nothing" "$([[ $rc -ne 0 && -z "$(find "$ADVISOR_HOME" -name 42.crosschecked)" ]] && echo 1 || echo 0)"
+mkdir "$(dirname "$(open_env)")/turn.lock"; echo $$ > "$(dirname "$(open_env)")/turn.lock/pid"
+out="$(adv note 42 --cross-checked "$(adv note 42 | sed -n 's/^note hash: //p')")"; rc=$?
+check "round3: --cross-checked is refused while a turn is running" "$([[ $rc -ne 0 ]] && grep -qi 'turn is running' <<< "$out" && echo 1 || echo 0)"
+rm -rf "$(dirname "$(open_env)")/turn.lock"
+out="$(cc 42)"; rc=$?
+check "round3: with the printed sha and no turn running, --cross-checked records it" "$([[ $rc -eq 0 && -n "$(find "$ADVISOR_HOME" -name 42.crosschecked)" ]] && echo 1 || echo 0)"
+adv clear 42 >/dev/null
+check "round3: the deny-host character class is defined once" "$([[ "$(grep -c 'A-Za-z0-9.\*:\[-\]' "$ADVISOR")" -eq 1 ]] && echo 1 || echo 0)"
 
 finish

@@ -124,13 +124,13 @@ reset; printf '{"labels":[{"name":"P1"}]}' > "$mock/issue.json"
 adv start 42 strategy --po-ok >/dev/null; write_note; adv ask 42 final >/dev/null
 out="$(adv note 42 --presented)"; rc=$?
 check "AC7: a P1 note can't be presented before the cross-check" "$([[ $rc -ne 0 ]] && grep -q 'cross-check' <<< "$out" && echo 1 || echo 0)"
-adv note 42 --cross-checked >/dev/null
+cc 42 >/dev/null
 check "AC7: first session: cross-checked, then --presented works" "$(yes_if grep -q 'may be presented' <<< "$(adv note 42 --presented)")"
 adv finish 42 >/dev/null
 adv start 42 strategy --po-ok >/dev/null; write_note; adv ask 42 final >/dev/null
 out="$(adv note 42 --presented)"; rc=$?
 check "AC7: a second P1 session does not inherit the first session's cross-check" "$([[ $rc -ne 0 ]] && grep -q 'cross-check' <<< "$out" && echo 1 || echo 0)"
-adv note 42 --cross-checked >/dev/null
+cc 42 >/dev/null
 check "AC7: the second session needs its own --cross-checked and then passes" "$(yes_if grep -q 'may be presented' <<< "$(adv note 42 --presented)")"
 adv clear 42 >/dev/null
 

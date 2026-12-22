@@ -132,6 +132,8 @@ reset() {
 }
 # The PO has seen the note (and the foreman cross-checked it if needed), then finish: the normal end of a session.
 fin() { adv note "$1" --presented >/dev/null; adv finish "$1"; }
+# Record a cross-check for the note as it is now (the sha comes from `note`, like the foreman does it).
+cc() { adv note "$1" --cross-checked "$(adv note "$1" | sed -n 's/^note hash: //p')"; }
 calls() { cat "$mock/calls" 2>/dev/null || echo 0; }
 write_note() { printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' "${1:-claim (source: x)}" > "$mock/note.md"; }
 argv() { tr '\0' '\n' < "$COPILOT_ARGV"; }

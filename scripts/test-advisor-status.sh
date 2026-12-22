@@ -52,12 +52,12 @@ for lbl in P0 P1 area:auth area:db; do
   check "AC12: $lbl -> cross-check required: yes" "$(yes_if grep -q 'cross-check required: yes' <<< "$out")"
   out="$(adv note 42 --presented)"; rc=$?
   check "AC12: $lbl -> --presented refused before a cross-check" "$([[ $rc -ne 0 ]] && grep -q 'cross-check' <<< "$out" && echo 1 || echo 0)"
-  adv note 42 --cross-checked >/dev/null
+  cc 42 >/dev/null
   check "AC12: $lbl -> --presented allowed after --cross-checked" "$(yes_if grep -q 'may be presented' <<< "$(adv note 42 --presented)")"
 done
 reset; printf '{"labels":[{"name":"P2"},{"name":"area:ui"}]}' > "$mock/issue.json"; sess
 check "AC12: P2 / area:ui -> no cross-check needed" "$(yes_if grep -q 'cross-check required: no' <<< "$(adv note 42)")"
-reset; out="$(adv note 42 --cross-checked)"; rc=$?
+reset; out="$(cc 42)"; rc=$?
 check "AC12: a cross-check with no advisor session on record is refused" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 
 finish

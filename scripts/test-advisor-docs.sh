@@ -35,6 +35,7 @@ check "S1: advisor.md records the real web_fetch loopback test" "$(adv_md | grep
 check "S2: advisor.md and foreman.md describe the presented hash gate" "$(adv_md | grep -q 'sha256' && adv_md | grep -q 'note <N> --presented' && fm | grep -q 'post it' && echo 1 || echo 0)"
 check "S3: advisor.md says the host fails closed and what the keychain protects" "$(adv_md | grep -qi 'fails closed' && adv_md | grep -qi 'disk theft' && adv_md | grep -qi 'default effort is max' && echo 1 || echo 0)"
 check "R1: advisor.md names HOST_RE as the extension point and says it is not read from env or keychain" "$(adv_md | grep -q 'HOST_RE' && adv_md | grep -qi 'extension point' && adv_md | grep -qi 'not read from the environment or the keychain' && echo 1 || echo 0)"
+check "round3: advisor.md says an older session has no stored DENY_HOSTS (clear then start) and records the keychain dialog as not confirmed" "$(adv_md | grep -qi 'before this change' && adv_md | grep -q 'DENY_HOSTS' && adv_md | grep -qi 'not confirmed' && adv_md | grep -q 'Always Allow' && adv_md | grep -q 'returned immediately' && echo 1 || echo 0)"
 check "foreman.md: no pane wait for an advisor" "$(! fm | grep -qE 'advisor.*pane|signal in this pane' && echo 1 || echo 0)"
 
 echo ""
