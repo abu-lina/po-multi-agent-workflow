@@ -96,6 +96,14 @@ printf 'ISSUE=88\nFOREMAN_BLOCK=blk1\n' > "$lane/.env.lane"
 stop
 check "AC5: missing REX_SESSION_ID shows UNDELIVERED in lane status" "$(yes_if undelivered)"
 
+# Security: an agent-chosen long branch name can't push unbounded text into the foreman pane
+new_lane cap
+git -C "$lane" checkout -q -b "fix/$(printf 'x%.0s' {1..240})"
+stop
+msg="$(grep '^send -s ses1 -b blk1 ' "$REX_LOG")"
+msg="${msg#send -s ses1 -b blk1 }"
+check "cap: no-signal message with a 240-char branch is cut to 300 chars" "$(yes_if [ "${#msg}" -eq 300 ])"
+
 # A lane that delivered fine is not marked UNDELIVERED
 new_lane ok
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"

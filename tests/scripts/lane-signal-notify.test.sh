@@ -100,7 +100,7 @@ printf '%s\n' "\$*" >> "$rex_log"
 ENDREX
 chmod +x "$tmpbin/rex"
 
-# Test 7: send succeeds, send-key fails -> not delivered, signal kept (#88)
+# Test 7: send succeeds, send-key fails -> signal consumed (no second copy), lane marked undelivered (#88)
 cat > "$tmpbin/rex" <<ENDREX
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "send-key" ]]; then exit 1; fi
@@ -112,7 +112,8 @@ printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d7/.worktrees/4
 printf 'handoff: done' > "$d7/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d7/.worktrees/42-slug" bash "$HOOK" <<< ""
-check ".lane-signal kept when send-key fails" "$([ -f "$d7/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal consumed when send-key fails" "$([ ! -f "$d7/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal-undelivered written when send-key fails" "$([ -f "$d7/.worktrees/42-slug/.lane-signal-undelivered" ] && echo 1 || echo 0)"
 rm -rf "$d7"
 # Restore passing rex for any further tests
 cat > "$tmpbin/rex" <<ENDREX

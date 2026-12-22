@@ -298,7 +298,7 @@ lane() {
       if [[ -n "$old_block" && "$old_block" =~ ^[a-zA-Z0-9_:-]+$ ]]; then
         rex block close "$old_block" -s "${old_session:-$REX_SESSION}" 2>/dev/null || true
       fi
-      # Clear stale signal state from the previous session.
+      # Clear stale signal state from the previous session (.lane-signal-fallback: pre-#88 worktrees).
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
       sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$dir/.env.lane"
