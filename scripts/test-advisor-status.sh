@@ -42,7 +42,7 @@ check "list: a forged JOB is not printed" "$([[ "$out" != *evil* && "$out" == *u
 adv clear 42 >/dev/null
 
 # AC12: P0/P1/area:auth/area:db need a cross-check marker (keyed to the session) before the note may be presented.
-sess() { write_note; adv start 42 strategy --po-ok >/dev/null; adv finish 42 >/dev/null; }
+sess() { write_note; adv start 42 strategy --po-ok >/dev/null; }   # left open: the gate runs before finish
 reset; sess
 out="$(adv note 42)"
 check "AC12: plain issue -> 'cross-check required: no', --presented works" "$(grep -q 'cross-check required: no' <<< "$out" && grep -q 'may be presented' <<< "$(adv note 42 --presented)" && echo 1 || echo 0)"

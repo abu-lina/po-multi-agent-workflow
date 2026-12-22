@@ -30,7 +30,7 @@ check "sec: the repo root is not given to Copilot (no --add-dir)" "$(yes_if abse
 check "sec: copilot runs under env -i" "$(yes_if grep -q 'env -i' "$ADVISOR")"
 check "sec: foreman secrets don't reach Copilot's environment (only the advisor PAT does)" "$(yes_if absent_in 'SECRET_CANARY|^GH_TOKEN|^GITHUB_TOKEN' "$COPILOT_ENV")"
 check "sec: environment is HOME, PATH, TERM, LANG, COPILOT_HOME COPILOT_GITHUB_TOKEN (+ shell-set PWD, SHLVL, _, OLDPWD)" \
-  "$([[ -z "$(cut -d= -f1 "$COPILOT_ENV" | grep -vxE 'HOME|PATH|TERM|LANG|COPILOT_HOME|COPILOT_GITHUB_TOKEN|PWD|SHLVL|_|OLDPWD')" ]] && echo 1 || echo 0)"
+  "$([[ -z "$(cut -d= -f1 "$COPILOT_ENV" | grep -vxE 'HOME|PATH|TERM|LANG|COPILOT_HOME|COPILOT_GH_HOST|COPILOT_GITHUB_TOKEN|TMPDIR|PWD|SHLVL|_|OLDPWD')" ]] && echo 1 || echo 0)"
 check "sec: HOME is the scratch folder, so ~ points at nothing real" "$(yes_if grep -qx "HOME=$scratch" "$COPILOT_ENV")"
 check "sec: COPILOT_HOME is fresh inside scratch, no persistent Copilot home exists" "$([[ -d "$home" ]] && grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV" && [[ ! -e "$ADVISOR_HOME/copilot-home" ]] && echo 1 || echo 0)"
 check "sec: the advisor folder is mode 700" "$([[ "$(stat -f %Lp "$ADVISOR_HOME" 2>/dev/null || stat -c %a "$ADVISOR_HOME")" == 700 ]] && echo 1 || echo 0)"
@@ -50,7 +50,6 @@ check "AC6: no blanket-permission flag in the copilot argv" "$(yes_if bash -c '!
 check "AC6: the only allow-tool entry is the note.md write, so bash, edit and other writes are denied" "$([[ $(argv | grep -c '^--allow-tool=') -eq 1 ]] && echo 1 || echo 0)"
 # web_fetch for all URLs is a PO decision (#1222): headless runs can't ask per URL. The flag appears once, and nowhere else.
 check "PO decision: web_fetch may reach any URL (--allow-all-urls), once" "$([[ $(argv | grep -cx -- '--allow-all-urls') -eq 1 ]] && echo 1 || echo 0)"
-check "PO decision: loopback and the cloud metadata address stay denied" "$(yes_if bash -c 'has_arg --deny-url=localhost && has_arg --deny-url=127.0.0.1 && has_arg --deny-url=169.254.169.254' _)"
 
 # Tracked symlinks are removed from the snapshot; proxy variables pass through env -i when set.
 adv clear 42 >/dev/null

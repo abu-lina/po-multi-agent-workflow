@@ -32,7 +32,8 @@ export ADVISOR_HOME="$T/home"
 export REX_SESSION=ses1 REX_BLOCK=blk1
 export REX_LOG="$mock/rex.log" GH_LOG="$mock/gh.log" COPILOT_ARGV="$mock/copilot.argv" COPILOT_ENV="$mock/copilot.env"
 export MOCK_DIR="$mock"
-export ADVISOR_KEYCHAIN_SERVICE=test-po-advisor   # never the real keychain item
+# The script honours these only with ADVISOR_TEST_MODE=1; without it it uses /usr/bin/security and the real item.
+export ADVISOR_TEST_MODE=1 ADVISOR_KEYCHAIN_SERVICE=test-po-advisor ADVISOR_SECURITY_BIN="$bin/security"
 TEST_TOKEN=kc-test-token-xyz
 export SECRET_CANARY=must-not-reach-copilot
 : > "$REX_LOG"; : > "$GH_LOG"
@@ -58,7 +59,7 @@ case "$*" in
   "issue view"*"--jq"*) jq -r '[.labels[].name] | join(" ")' "$MOCK_DIR/issue.json" ;;
   "issue view"*) cat "$MOCK_DIR/issue.json" ;;
   "issue comment"*) [[ -n "${MOCK_COMMENT_FAIL:-}" ]] && exit 1
-    cp "${@: -1}" "$MOCK_DIR/posted.md"; echo "https://github.com/acme/proj/issues/42#issuecomment-123" ;;
+    cp "${@: -1}" "$MOCK_DIR/posted.md"; [[ -n "${MOCK_NO_URL:-}" ]] || echo "https://github.com/acme/proj/issues/42#issuecomment-123" ;;
 esac
 exit 0
 STUB
@@ -121,12 +122,14 @@ splits() { grep -c '^split ' "$REX_LOG" || true; }
 comments() { grep -c '^issue comment' "$GH_LOG" || true; }
 reset() {
   rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ARGV".* "$COPILOT_ENV" "$mock/note.md" "$mock/posted.md" "$mock/calls" "$mock/sessions" "$mock/answer" "$mock/denied"
-  rm -rf "$mock/keychain" "$mock/security.log"; mkdir -p "$mock/keychain"; echo "$TEST_TOKEN" > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE"   # the one-time token step has happened
+  rm -rf "$mock/keychain" "$mock/security.log"; mkdir -p "$mock/keychain"; echo "$TEST_TOKEN" > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE"; echo acme.ghe.com > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host"   # the one-time token step has happened
   : > "$REX_LOG"; : > "$GH_LOG"
   printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
   rm -f "$mock/rc"
-  unset MOCK_PANE_GONE MOCK_GH_FAIL MOCK_GH_SLOW MOCK_COMMENT_FAIL
+  unset MOCK_NO_URL MOCK_PANE_GONE MOCK_GH_FAIL MOCK_GH_SLOW MOCK_COMMENT_FAIL
 }
+# The PO has seen the note (and the foreman cross-checked it if needed), then finish: the normal end of a session.
+fin() { adv note "$1" --presented >/dev/null; adv finish "$1"; }
 calls() { cat "$mock/calls" 2>/dev/null || echo 0; }
 write_note() { printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' "${1:-claim (source: x)}" > "$mock/note.md"; }
 argv() { tr '\0' '\n' < "$COPILOT_ARGV"; }

@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 # `finish` prints its result to the foreman's shell; foreman_msg is that output from the last session().
 foreman_msg() { printf '%s\n' "$FINISH_OUT"; }
 # Start (the stub advisor leaves $mock/note.md, if any, in scratch), then finish, then count what happened.
-session() { reset; "$@"; adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(adv finish 42)"; }
+session() { reset; "$@"; adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(fin 42)"; }
 
 # AC4: a valid note is posted once, by the script, pinned to the repo.
 session write_note
@@ -53,7 +53,7 @@ done
 # End of session: the whole scratch folder (snapshot, issue) is deleted; results are kept.
 reset; write_note; adv start 42 strategy --po-ok >/dev/null
 sc3="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | head -1)"; echo x > "$sc3/extra.txt"
-adv finish 42 >/dev/null
+fin 42 >/dev/null
 check "cleanup: scratch folder is gone after finish" "$([[ -n "$sc3" && ! -e "$sc3" ]] && echo 1 || echo 0)"
 check "cleanup: usage file is kept under results" "$(yes_if bash -c 'find "$1" -path "*/results/42-strategy-*/usage-1.json" | grep -q .' _ "$ADVISOR_HOME")"
 check "cleanup: no persistent Copilot home and no token file is left behind" "$([[ ! -e "$ADVISOR_HOME/copilot-home" && -z "$(find "$ADVISOR_HOME" -type f -name '*token*')" ]] && echo 1 || echo 0)"
@@ -108,7 +108,7 @@ link() { ln -s /etc/hosts "$mock/note.md"; }
 session link
 check "bad note: a symlink is not read or posted" "$([[ $(comments) -eq 0 ]] && echo 1 || echo 0)"
 rm -f "$mock/note.md"
-reset; write_note; adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(MOCK_COMMENT_FAIL=1 adv finish 42)"; rc=$?
+reset; write_note; adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(MOCK_COMMENT_FAIL=1 fin 42)"; rc=$?
 check "post failure -> not a success, says gh could not post, names the file to post by hand" "$([[ $(comments) -eq 1 ]] && grep -q 'post it by hand' <<< "$(foreman_msg)" && ! grep -q 'advisor note posted' <<< "$(foreman_msg)" && echo 1 || echo 0)"
 check "post failure -> advisor stays open so finish can be retried" "$(yes_if grep -q 'advisor #42' <<< "$(adv list)")"
 
@@ -118,7 +118,7 @@ check "rejected model: copilot exit 2 -> 'check the model name' first" "$(yes_if
 
 # Hostile note text never reaches the foreman as a status line; finish prints no control characters.
 reset; printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' $'rm -rf / \e[2J' > "$mock/note.md"
-adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(adv finish 42)"
+adv start 42 strategy --po-ok >/dev/null; FINISH_OUT="$(fin 42)"
 check "hostile note text isn't echoed into the foreman's output" "$(yes_if absent_in 'rm -rf' <(foreman_msg))"
 check "finish output has no control characters and no line over 400 chars" "$([[ "$(foreman_msg | awk 'length > 400 || /[^[:print:]]/ { bad = 1 } END { print bad + 0 }')" == 0 ]] && echo 1 || echo 0)"
 
