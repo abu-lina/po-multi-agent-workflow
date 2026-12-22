@@ -70,10 +70,8 @@ rm -rf "$mock/keychain"
 out="$(printf 'evil.com\n\n%s\n' "$TEST_TOKEN" | adv token)"; rc=$?
 check "S3: an invalid host at token time is rejected and nothing is stored" "$([[ $rc -ne 0 && ! -e "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE" ]] && echo 1 || echo 0)"
 out="$(printf 'corp.example.com\n\n%s\n' "$TEST_TOKEN" | ADVISOR_HOST_RE='^corp\.example\.com$' adv token)"; rc=$?
-check "S3: ADVISOR_HOST_RE at token time allows another host" "$([[ $rc -eq 0 && "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host")" == corp.example.com ]] && echo 1 || echo 0)"
-adv start 42 strategy --po-ok >/dev/null
-check "S3: and the later run accepts that stored host" "$(yes_if grep -qx 'COPILOT_GH_HOST=corp.example.com' "$COPILOT_ENV")"
-adv clear 42 >/dev/null
+check "R1: ADVISOR_HOST_RE no longer exists: another host is rejected at token time, nothing stored" "$([[ $rc -ne 0 && ! -e "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE" ]] && echo 1 || echo 0)"
+check "R1: the script has no host-pattern override and no -hostre item at all" "$(yes_if bash -c '! grep -qE "ADVISOR_HOST_RE|hostre" "$1"' _ "$ADVISOR")"
 reset; out="$(printf 'acme.ghe.com\n\n%s\n' "$TEST_TOKEN" | COPILOT_GH_HOST=other.ghe.com adv token)"
 check "S3: the token step has no COPILOT_GH_HOST default" "$([[ "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host")" == acme.ghe.com ]] && ! grep -q 'other.ghe.com' <<< "$out" && echo 1 || echo 0)"
 
@@ -127,12 +125,17 @@ check "extra: the script clears tracing and shell-option variables near the top"
 reset; adv start 42 strategy --po-ok >/dev/null; sc="$(scratch_of)"
 check "extra: copilot gets TMPDIR inside the scratch folder and core dumps are off" "$([[ -d "$sc/tmp" ]] && grep -qx "TMPDIR=$sc/tmp" "$COPILOT_ENV" && grep -q 'ulimit -c 0' "$ADVISOR" && echo 1 || echo 0)"
 # Concurrent turns: a second ask while one runs is refused; a stale lock does not block.
-mkdir "$(dirname "$(open_env)")/turn.lock"; sleep 30 & slp=$!; echo "$slp" > "$(dirname "$(open_env)")/turn.lock/pid"
+mkdir "$(dirname "$(open_env)")/turn.lock"; bash -c 'exec -a advisor-fake sleep 30' & slp=$!; echo "$slp" > "$(dirname "$(open_env)")/turn.lock/pid"
 out="$(adv ask 42 again)"; rc=$?
 check "extra: a second ask while a turn runs is refused" "$([[ $rc -ne 0 ]] && grep -qi 'already running' <<< "$out" && echo 1 || echo 0)"
 adv clear 42 >/dev/null; sleep 0.5
 check "extra: clear kills a running turn's process" "$(kill -0 "$slp" 2>/dev/null && echo 0 || echo 1)"
 kill "$slp" 2>/dev/null
+# clear only kills a process whose command line contains 'advisor'; an unrelated live pid in the lock is left alone.
+reset; adv start 42 strategy --po-ok >/dev/null; mkdir "$(dirname "$(open_env)")/turn.lock"; sleep 30 & other=$!; echo "$other" > "$(dirname "$(open_env)")/turn.lock/pid"
+adv clear 42 >/dev/null; sleep 0.3
+check "R-opt: clear does not kill an unrelated process named in a stale lock" "$(kill -0 "$other" 2>/dev/null && echo 1 || echo 0)"
+kill "$other" 2>/dev/null
 reset; adv start 42 strategy --po-ok >/dev/null; mkdir "$(dirname "$(open_env)")/turn.lock"; echo 999999 > "$(dirname "$(open_env)")/turn.lock/pid"
 adv ask 42 again >/dev/null; rc=$?
 check "extra: a stale turn lock (dead pid) does not block ask" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
@@ -154,5 +157,70 @@ adv clear 42 >/dev/null
 reset; adv token --check --live >/dev/null
 check "extra: token --check --live runs with the same deny and allow flags as a session" "$(yes_if bash -c 'has_arg --allow-all-urls && has_arg --deny-url=http://127.0.0.1 && has_arg --no-ask-user' _)"
 check "extra: foreman-handover no longer talks about an advisor pane" "$(yes_if bash -c '! grep -qi "advisor pane" "$1"' _ "$SCRIPTS/foreman-handover")"
+
+# R1: the host pattern is a code constant. Same-user writes to the keychain can't redirect the PAT.
+reset; printf 'evil.io\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host"; printf '.*\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-hostre"
+out="$(adv start 42 strategy --po-ok)"; rc=$?
+check "R1: a stored hostre of .* plus host evil.io refuses start, copilot never ran" "$([[ $rc -ne 0 && $(calls) -eq 0 && -z "$(adv list)" ]] && echo 1 || echo 0)"
+reset; adv start 42 strategy --po-ok >/dev/null; n="$(calls)"
+printf 'evil.io\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host"; printf '.*\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-hostre"
+out="$(adv ask 42 again)"; rc=$?
+check "R1: the same tampering after start refuses ask too, no new copilot run" "$([[ $rc -ne 0 && $(calls) -eq $n ]] && echo 1 || echo 0)"
+adv clear 42 >/dev/null
+for bad in 'x.ghe.com.evil.io' 'ACME.ghe.com' 'acme.ghe.com.' 'GitHub.com' ' acme.ghe.com'; do
+  reset; printf '%s\n' "$bad" > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host"; out="$(adv start 42 strategy --po-ok)"; rc=$?
+  check "R1: stored host '$bad' is refused" "$([[ $rc -ne 0 && $(calls) -eq 0 ]] && echo 1 || echo 0)"
+done
+reset; printf 'acme.ghe.com\n\n' > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host"; out="$(adv start 42 strategy --po-ok)"; rc=$?
+check "R1: a stored host with a trailing newline is refused" "$([[ $rc -ne 0 && $(calls) -eq 0 ]] && echo 1 || echo 0)"
+reset
+cat > "$bin/security-slow" <<'STUB'
+#!/usr/bin/env bash
+sleep 20
+STUB
+chmod +x "$bin/security-slow"
+out="$(cd "$repo" && ADVISOR_KEYCHAIN_TIMEOUT=1 ADVISOR_SECURITY_BIN="$bin/security-slow" PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok 2>&1)"; rc=$?
+check "R-opt: a keychain read that times out says 'keychain read timed out', not 'no token'" "$([[ $rc -ne 0 && $(calls) -eq 0 ]] && grep -q 'keychain read timed out' <<< "$out" && echo 1 || echo 0)"
+check "R-opt: the script calls /usr/bin/perl" "$(yes_if grep -q '/usr/bin/perl' "$ADVISOR")"
+
+# R2: ADVISOR_DENY_HOSTS is validated once at start, stored in the session, and read from there on every turn.
+reset; (cd "$repo" && ADVISOR_DENY_HOSTS="a.corp *.b.corp" PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1)
+adv ask 42 again >/dev/null
+check "R2: ask in a shell without ADVISOR_DENY_HOSTS still denies a.corp and *.b.corp under both schemes" "$(yes_if bash -c 'has_arg --deny-url=https://a.corp && has_arg --deny-url=http://a.corp && has_arg "--deny-url=http://*.b.corp" && has_arg "--deny-url=https://*.b.corp"' _)"
+check "R2: the validated list is in the session's open/env" "$(yes_if grep -qx 'DENY_HOSTS=a.corp \*.b.corp' "$(open_env)")"
+sed -i.bak 's/^DENY_HOSTS=.*/DENY_HOSTS=ok.corp bad;x/' "$(open_env)"; rm -f "$(open_env).bak"; n="$(calls)"
+out="$(adv ask 42 again)"; rc=$?
+check "R2: a stored list that is invalid fails the turn, copilot is not run" "$([[ $rc -ne 0 && $(calls) -eq $n ]] && echo 1 || echo 0)"
+adv clear 42 >/dev/null
+for bad in 'ok.corp bad;x' '*' '*.*' 'a.corp $(id)'; do
+  reset; out="$(cd "$repo" && ADVISOR_DENY_HOSTS="$bad" PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok 2>&1)"; rc=$?
+  check "R2: ADVISOR_DENY_HOSTS='$bad' aborts start, nothing runs or is left" "$([[ $rc -ne 0 && $(calls) -eq 0 && -z "$(adv list)" ]] && echo 1 || echo 0)"
+done
+reset; (cd "$repo" && ADVISOR_DENY_HOSTS=$'a.corp\nb.corp' PATH="$bin:$PATH" bash "$ADVISOR" start 42 strategy --po-ok >/dev/null 2>&1)
+check "R2: a newline in ADVISOR_DENY_HOSTS separates entries, none is silently dropped" "$(yes_if bash -c 'has_arg --deny-url=https://a.corp && has_arg --deny-url=https://b.corp' _)"
+adv clear 42 >/dev/null
+reset; (cd "$repo" && ADVISOR_DENY_HOSTS="live.corp" PATH="$bin:$PATH" bash "$ADVISOR" token --check --live >/dev/null 2>&1)
+check "R2: token --check --live applies the validated ADVISOR_DENY_HOSTS too" "$(yes_if has_arg --deny-url=https://live.corp)"
+
+# R3: the rollback path keeps the slot when scratch can't be deleted (a swapped order would fail this).
+reset; MOCK_GH_LOCK_FAIL=1 adv start 42 strategy --po-ok >/dev/null; rc=$?
+check "R3: a start that fails after scratch exists, with an undeletable subdir, keeps open/ (slot last)" "$([[ $rc -ne 0 && -d "$(find "$ADVISOR_HOME" -name open -type d | head -1)" && -n "$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-*' -maxdepth 4 | head -1)" ]] && echo 1 || echo 0)"
+chmod -R 700 "$ADVISOR_HOME"/*/scratch/*/locked 2>/dev/null; rm -rf "$ADVISOR_HOME"/*/scratch/* "$ADVISOR_HOME"/*/open
+
+# Cross-check bound to the note hash; --presented refuses during a turn; note prints the full hash.
+reset; printf '{"labels":[{"name":"P1"}]}' > "$mock/issue.json"; write_note; adv start 42 strategy --po-ok >/dev/null
+adv note 42 --cross-checked >/dev/null
+printf '%s\n%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' 'a second draft' > "$(scratch_of)/note.md"
+out="$(adv note 42 --presented)"; rc=$?
+check "R-opt: a note changed after the cross-check needs a new cross-check" "$([[ $rc -ne 0 ]] && grep -q 'cross-check' <<< "$out" && echo 1 || echo 0)"
+adv note 42 --cross-checked >/dev/null
+check "R-opt: after re-checking the new draft, --presented works" "$(yes_if grep -q 'may be presented' <<< "$(adv note 42 --presented)")"
+out="$(adv note 42)"
+check "R-opt: note prints the full 64-character hash" "$(yes_if grep -qE 'note hash: [0-9a-f]{64}' <<< "$out")"
+mkdir "$(dirname "$(open_env)")/turn.lock"; echo $$ > "$(dirname "$(open_env)")/turn.lock/pid"
+out="$(adv note 42 --presented)"; rc=$?
+check "R-opt: --presented is refused while a turn is running" "$([[ $rc -ne 0 ]] && grep -qi 'turn is running' <<< "$out" && echo 1 || echo 0)"
+rm -rf "$(dirname "$(open_env)")/turn.lock"; adv clear 42 >/dev/null
+check "R-opt: the unset comment says it doesn't undo what bash already read" "$(yes_if bash -c 'head -30 "$1" | grep -qi "already read"' _ "$ADVISOR")"
 
 finish

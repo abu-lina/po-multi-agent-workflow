@@ -57,7 +57,9 @@ printf '%s\n' "$*" >> "$GH_LOG"
 case "$*" in
   "repo view"*) printf 'acme/proj\n' ;;
   "issue view"*"--jq"*) jq -r '[.labels[].name] | join(" ")' "$MOCK_DIR/issue.json" ;;
-  "issue view"*) cat "$MOCK_DIR/issue.json" ;;
+  "issue view"*) if [[ -n "${MOCK_GH_LOCK_FAIL:-}" ]]; then   # a start that fails after scratch exists, with an undeletable subdir in it
+      for d in "$ADVISOR_HOME"/*/scratch/*; do mkdir -p "$d/locked/inner"; touch "$d/locked/inner/f"; chmod 000 "$d/locked"; done; exit 1; fi
+    cat "$MOCK_DIR/issue.json" ;;
   "issue comment"*) [[ -n "${MOCK_COMMENT_FAIL:-}" ]] && exit 1
     cp "${@: -1}" "$MOCK_DIR/posted.md"; [[ -n "${MOCK_NO_URL:-}" ]] || echo "https://github.com/acme/proj/issues/42#issuecomment-123" ;;
 esac
@@ -126,7 +128,7 @@ reset() {
   : > "$REX_LOG"; : > "$GH_LOG"
   printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
   rm -f "$mock/rc"
-  unset MOCK_NO_URL MOCK_PANE_GONE MOCK_GH_FAIL MOCK_GH_SLOW MOCK_COMMENT_FAIL
+  unset MOCK_GH_LOCK_FAIL MOCK_NO_URL MOCK_PANE_GONE MOCK_GH_FAIL MOCK_GH_SLOW MOCK_COMMENT_FAIL
 }
 # The PO has seen the note (and the foreman cross-checked it if needed), then finish: the normal end of a session.
 fin() { adv note "$1" --presented >/dev/null; adv finish "$1"; }
