@@ -33,6 +33,7 @@ SYNC_FILES=(
   docs/agents/diagnosing-bugs.md
   docs/agents/skills.md
   docs/agents/advisor.md
+  docs/agents/supported-agents.md
   scripts/lane
   scripts/lane.sh
   scripts/review-bundle
