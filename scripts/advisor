@@ -10,7 +10,7 @@
 #   advisor finish <issue>        validate note.md, post it once, close the slot
 #   advisor list                  one line per open advisor
 #   advisor clear <issue>         cancel: close the slot and delete scratch, post nothing
-#   advisor note <issue> [--cross-checked|--presented]
+#   advisor note <issue> [--cross-checked <hash>|--presented]
 #                                 foreman gate before showing a note to the PO
 #
 # Run from the main checkout. No pane: the foreman drives every turn. Copilot gets no git, no gh and no
@@ -40,6 +40,7 @@ EFFORTS=' none minimal low medium high xhigh max '
 # The keychain item (token; -host and -expiry hold the rest) and the security binary are fixed. Tests may
 # override them, and only with ADVISOR_TEST_MODE=1, so a stray variable can't point the script at another item.
 KC_SERVICE=po-advisor-copilot; SECURITY_BIN=/usr/bin/security; KC_TIMEOUT=10
+DENY_HOST_RE='^[]A-Za-z0-9.*:[-]+$'   # characters allowed in a deny host (shared by norm_deny_env and deny_hosts)
 if [[ "${ADVISOR_TEST_MODE:-}" == 1 ]]; then KC_SERVICE="${ADVISOR_KEYCHAIN_SERVICE:-$KC_SERVICE}"; SECURITY_BIN="${ADVISOR_SECURITY_BIN:-$SECURITY_BIN}"; KC_TIMEOUT="${ADVISOR_KEYCHAIN_TIMEOUT:-$KC_TIMEOUT}"; fi
 KC_ACCOUNT="${USER:-$(id -un)}"
 # The one host pattern, a code constant: the PAT goes only to github.com or a <name>.ghe.com. It is never read from
@@ -140,7 +141,7 @@ norm_deny_env() {
   local h out=() extra=()
   read -rd '' -a extra <<< "${ADVISOR_DENY_HOSTS:-}"
   for h in ${extra[@]+"${extra[@]}"}; do
-    [[ "$h" =~ ^[]A-Za-z0-9.*:[-]+$ && "$h" =~ [A-Za-z0-9] ]] || { echo "advisor: unsafe ADVISOR_DENY_HOSTS entry '$h'" >&2; return 1; }
+    [[ "$h" =~ $DENY_HOST_RE && "$h" =~ [A-Za-z0-9] ]] || { echo "advisor: unsafe ADVISOR_DENY_HOSTS entry '$h'" >&2; return 1; }
     out+=("$h")
   done
   printf '%s\n' "${out[*]-}"
@@ -154,7 +155,7 @@ deny_hosts() {
   local h extra=() sch
   read -ra extra <<< "${1:-}"
   for h in localhost 127.0.0.1 0.0.0.0 '[::1]' 169.254.169.254 metadata.google.internal '[fd00:ec2::254]' 100.100.100.200 168.63.129.16 '*.localhost' '*.local' '*.internal' ${extra[@]+"${extra[@]}"}; do
-    [[ "$h" =~ ^[]A-Za-z0-9.*:[-]+$ && "$h" =~ [A-Za-z0-9] ]] || { echo "advisor: unsafe deny host '$h'" >&2; return 1; }
+    [[ "$h" =~ $DENY_HOST_RE && "$h" =~ [A-Za-z0-9] ]] || { echo "advisor: unsafe deny host '$h'" >&2; return 1; }
     for sch in https http; do printf '%s\n' "--deny-url=$sch://$h"; done
   done
 }
@@ -281,7 +282,10 @@ cmd_token() {
   local host exp d tmp rc arg
   need_security
   case "${1:-}" in
-    --forget) kc_del "$KC_SERVICE"; kc_del "$KC_SERVICE-host"; kc_del "$KC_SERVICE-expiry"; printf 'advisor token forgotten\n'; return 0 ;;
+    --forget)
+      kc_del "$KC_SERVICE"; kc_del "$KC_SERVICE-host"; kc_del "$KC_SERVICE-expiry"
+      kc_del "$KC_SERVICE-hostre"   # an old item from an earlier version; nothing reads it any more
+      printf 'advisor token forgotten\n'; return 0 ;;
     --check)
       load_creds
       [[ -n "$TOK" ]] || die "no Copilot token in the keychain; run scripts/advisor token"
@@ -325,9 +329,15 @@ cmd_list() {
 }
 
 # Stop a process and its children (a running turn).
-# Only a process whose command line mentions "advisor" is touched (a stale pid may belong to something else).
+# Only a process running `advisor start` or `advisor ask` is touched (a stale pid may belong to something else).
 kill_children() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_children "$c"; done; kill -TERM "$1" 2>/dev/null; return 0; }
-kill_tree() { [[ "$1" =~ ^[0-9]+$ && "$(ps -o command= -p "$1" 2>/dev/null)" == *advisor* ]] && kill_children "$1"; return 0; }
+# Anchored: the worktree name (uflow-1222-headless-advisor) is in unrelated command lines too.
+kill_tree() {
+  local cmd; [[ "$1" =~ ^[0-9]+$ ]] || return 0
+  cmd="$(ps -o command= -p "$1" 2>/dev/null)"
+  [[ "$cmd" =~ (^|[\ /])advisor[[:space:]]+(start|ask)([[:space:]]|$) ]] && kill_children "$1"
+  return 0
+}
 
 # Delete a session's scratch folder, and only if that worked free the slot: scratch first, slot last.
 # $1 state dir, $2 scratch path (may be empty), returns 1 and keeps the slot when the folder can't be deleted.
@@ -360,8 +370,8 @@ cmd_clear() {
 # Foreman gate (AC12): risky issues need a Claude subagent cross-check before the PO sees the note.
 # The cross-check is keyed to the session (the run id `start` records), so a second session never inherits it.
 cmd_note() {
-  local issue="${1:-}" flag="${2:-}" st repo labels risky="no" run="" open_env job model effort scratch sid turns last_rc deny sha lp
-  [[ "$issue" =~ ^[1-9][0-9]*$ ]] || die "usage: advisor note <issue> [--cross-checked|--presented]"
+  local issue="${1:-}" flag="${2:-}" given="${3:-}" st repo labels risky="no" run="" open_env job model effort scratch sid turns last_rc deny sha lp
+  [[ "$issue" =~ ^[1-9][0-9]*$ ]] || die "usage: advisor note <issue> [--cross-checked <hash>|--presented]"
   st="$(state_dir)" || exit 1
   repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" || repo=""
   [[ "$repo" =~ $REPO_RE ]] || die "could not read the repo name from gh"
@@ -383,12 +393,13 @@ cmd_note() {
       load_open "$issue"
       [[ -f "$scratch/note.md" && ! -L "$scratch/note.md" ]] || die "no note.md yet for #$issue; ask the advisor to write it first"
       lp="$(cat "$st/open/turn.lock/pid" 2>/dev/null)"
-      if [[ "$flag" == --presented && "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null; then
-        die "a turn is running for #$issue (pid $lp); wait for it to end, then present the note"
+      if [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null; then
+        die "a turn is running for #$issue (pid $lp); wait for it to end, then run this again"
       fi
       # Both records bind to these exact bytes: a second draft needs a new cross-check and a new presentation.
       sha="$(shasum -a 256 < "$scratch/note.md" | cut -d' ' -f1)"
       if [[ "$flag" == --cross-checked ]]; then
+        [[ "$given" == "$sha" ]] || die "--cross-checked needs the hash that 'scripts/advisor note $issue' prints for the note you checked (this note's hash is $sha)"
         printf '%s:%s\n' "$run" "$sha" > "$st/notes/$issue.crosschecked"
         printf 'cross-check recorded for #%s session %s, note hash %s\n' "$issue" "$run" "$sha"
       else
