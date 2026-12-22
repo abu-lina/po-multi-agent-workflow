@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stop hook: tell the foreman's Rex pane how every lane turn ended. A valid .lane-signal is
-# sent as-is; a missing or off-vocabulary one becomes a blocked: message. If delivery fails,
+# sent as-is; a missing one becomes "no signal yet", an off-vocabulary one a blocked: message. If delivery fails,
 # .lane-signal stays put and .lane-signal-undelivered marks the lane UNDELIVERED in
 # `scripts/lane status`. Non-blocking: always exits 0.
 
@@ -33,7 +33,9 @@ if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
 else
   branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -dc '[:print:]')"
   last_commit="$(git -C "$root" log -1 --format='%s' 2>/dev/null | tr -dc '[:print:]')"
-  msg="Lane #$ISSUE: blocked: lane stopped without a valid signal, branch: $branch, last commit: ${last_commit:0:100}"
+  status="blocked: lane stopped without a valid signal"
+  [[ -f "$root/.lane-signal" ]] || status="no signal yet (may be waiting on reviewers)"
+  msg="Lane #$ISSUE: $status, branch: $branch, last commit: ${last_commit:0:100}"
 fi
 msg="${msg:0:300}"  # the branch name is agent-controlled too
 
