@@ -38,7 +38,7 @@ chmod +x "$stub/rex"
 run_open() {
   : > "$stub/rex.log"
   (cd "$repo" && PATH="$stub:$PATH" REX_LOG="$stub/rex.log" MOCK_SCREEN="$1" REX_SESSION=session:test REX_BLOCK=block:foreman \
-    bash -c 'source "$1"; sleep() { :; }; _lane_rex_open claude "" "$2" "$2/.env.lane" 48' _ "$LANE_SH" "$repo" 2>&1)
+    bash -c 'source "$1"; sleep() { :; }; _lane_rex_open "" "$2" "$2/.env.lane" 48' _ "$LANE_SH" "$repo" 2>&1)
 }
 sent() { grep -q '^send$' "$stub/rex.log"; }
 

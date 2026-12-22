@@ -40,6 +40,11 @@ clean_records() {
   local rec
   while IFS= read -r -d '' rec; do printf '%s\n' "$(printf '%s' "$rec" | clean)"; done
 }
+# Newline-separated lines in, one cleaned line out each.
+clean_records_nl() {
+  local rec
+  while IFS= read -r rec; do [[ -n "$rec" ]] && printf '%s\n' "$(printf '%s' "$rec" | clean)"; done
+}
 # gh JSON array in, one cleaned "#<number> <title, max 80 chars>" per line out.
 item_lines() { jq -j '.[] | "#\(.number) \(.title[0:80])\u0000"' | clean_records; }
 # Paths in, cleaned basenames out.
@@ -68,6 +73,8 @@ active_lanes() {
     [[ -f "$d/.lane-signal" ]] && printf ' and has an unread .lane-signal'
     printf '\n'
   done
+  # An advisor pane lives in this Rex session too and dies with it.
+  bash "$(dirname "${BASH_SOURCE[0]}")/advisor" list 2>/dev/null | clean_records_nl
 }
 
 handover_issue() {
