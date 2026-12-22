@@ -41,7 +41,7 @@ fi
 # On a failed send, keep .lane-signal so the next turn retries it.
 rex send -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" "$msg" 2>/dev/null ||
   { mark_undelivered "rex send failed: $msg"; exit 0; }
-# The text is in the pane now, so a failed Enter still consumes the signal; retrying would type it twice.
+# The text is in the pane now: retry only Enter, once. A failed Enter still consumes the signal so the next turn doesn't retype it.
 if rex send-key -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" enter 2>/dev/null ||
   rex send-key -s "$REX_SESSION_ID" -b "$FOREMAN_BLOCK" enter 2>/dev/null; then
   rm -f "$root/.lane-signal-undelivered"
@@ -58,7 +58,9 @@ if [[ "$signal" == handoff:* && -f "$root/.lane-notes.md" && ! -L "$root/.lane-n
 fi
 
 # Consume a delivered signal; if mv fails, rm it so the next Stop doesn't redeliver it.
+# rm first: mv onto a symlink to a directory would move the signal into that directory.
 [[ -f "$root/.lane-signal" ]] || exit 0
+rm -f "$root/.lane-signal-sent"
 mv "$root/.lane-signal" "$root/.lane-signal-sent" 2>/dev/null ||
-  { rm -f "$root/.lane-signal" "$root/.lane-signal-sent"; (set -C; : > "$root/.lane-signal-sent"); } 2>/dev/null
+  { rm -f "$root/.lane-signal"; (set -C; : > "$root/.lane-signal-sent"); } 2>/dev/null
 exit 0
