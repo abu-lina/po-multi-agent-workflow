@@ -189,7 +189,7 @@ Include the learning sentence in the PR body and final issue comment.
 
 ## Advisor (Copilot, on request)
 
-When the PO wants strategy, growth, research or a second opinion on a plan or spec, you can start a Copilot advisor. It is not a lane: no worktree, no code, no decisions, no pane. You drive it: the PO talks only to you. Rules, models and permissions: `docs/agents/advisor.md`.
+When the PO wants strategy, growth, research or a second opinion on a plan or spec, you can start a Copilot advisor. It is not a lane: no worktree, no code, no decisions, nothing opens in Rex. You drive it: the PO talks only to you. Rules, models and permissions: `docs/agents/advisor.md`.
 
 0. Once per machine (and again when the PAT expires), the PO stores the Copilot token: `! scripts/advisor token` (typed in the prompt; the token never passes through you). If `start` says there is no token, or the output shows an authentication error, ask the PO to do that, nothing else. `scripts/advisor token --check` shows host, expiry and days left.
 1. Ask: "Starting advisor on #`<N>` for `<job>`, model `<name>`, effort `<level>`. OK?" (`scripts/advisor start <N> <job>` prints the line.) Nothing starts until the PO says yes.
