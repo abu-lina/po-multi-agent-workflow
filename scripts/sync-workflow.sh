@@ -12,10 +12,13 @@
 #   docs/agents/triage.md
 #   docs/agents/diagnosing-bugs.md
 #   docs/agents/skills.md
+  docs/agents/advisor.md
+#   docs/agents/advisor.md
 #   scripts/lane
 #   scripts/lane.sh
 #   scripts/review-bundle
 #   scripts/foreman-handover
+#   scripts/advisor
 #   .claude/settings.json
 #   .claude/hooks/fixed-proof-gate.sh
 #   .claude/hooks/post-write-check.sh
@@ -55,6 +58,7 @@ SYNC_FILES=(
   scripts/lane.sh
   scripts/review-bundle
   scripts/foreman-handover
+  scripts/advisor
   .claude/settings.json
   .claude/hooks/fixed-proof-gate.sh
   .claude/hooks/post-write-check.sh
