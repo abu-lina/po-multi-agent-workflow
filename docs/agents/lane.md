@@ -95,7 +95,7 @@ Before ending the session, write one of these to `.lane-signal`:
 - PR ready: `echo "handoff: PR #<n> ready for review" > .lane-signal`
 - Blocked: `echo "blocked: <reason>" > .lane-signal`
 
-The Stop hook reads this file and notifies the foreman. If you skip it, the foreman gets an automatic fallback message noting that the session ended without a signal.
+The Stop hook reads this file and notifies the foreman at the end of every turn. If you skip it, or write anything that doesn't start with `handoff: ` or `blocked: `, the foreman gets `blocked: lane stopped without a valid signal`. If the foreman pane can't be reached, `.lane-signal` stays in place and `scripts/lane status` shows the lane as `UNDELIVERED`.
 
 - PR ready: include the PR number or URL, the green checks, which acceptance criteria are covered by which tests, anything out of scope you found, and one learning (what surprised you, one sentence).
 - Stopped after 3 failed CI attempts: include the exact command, the last failing error, the fix rounds already tried, and what you need the owner to decide or unblock.
