@@ -77,10 +77,10 @@ for a in "$@"; do
   prev="$a"
 done
 mkdir -p "$MOCK_DIR/sessions"
-[[ -n "$sid" ]] && printf '%s\n' "$prompt" > "$MOCK_DIR/sessions/$sid"
+[[ -n "$sid" ]] && printf '%s\n' "${prompt//$'\n'/ }" > "$MOCK_DIR/sessions/$sid"
 if [[ -n "$resume" ]]; then
   [[ -f "$MOCK_DIR/sessions/$resume" ]] || { echo "Error: session $resume not found" >&2; exit 1; }
-  printf '%s\n' "$prompt" >> "$MOCK_DIR/sessions/$resume"
+  printf '%s\n' "${prompt//$'\n'/ }" >> "$MOCK_DIR/sessions/$resume"
   echo "stub answer, turns so far: $(wc -l < "$MOCK_DIR/sessions/$resume" | tr -d ' ')"
 else
   echo "stub answer, turns so far: 1"

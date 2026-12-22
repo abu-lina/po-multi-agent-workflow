@@ -96,7 +96,7 @@ adv clear 42 >/dev/null
 
 # AC5: the brief tells the advisor the note format; it has no gh instructions.
 reset; adv start 42 strategy --po-ok >/dev/null
-brief="$(argv | grep '^--prompt=')"
+brief="$(argv | sed -n '/^--prompt=/,$p')"
 check "AC5: brief gives the marker, the heading, 23 lines and 'opinion'" \
   "$(yes_if bash -c 'grep -qF "<!-- advisor: copilot -->" <<< "$1" && grep -qF "Advisor note (Copilot, not reviewed)" <<< "$1" && grep -q "23 lines" <<< "$1" && grep -q opinion <<< "$1"' _ "$brief")"
 check "AC5: brief asks for repo-relative paths and names view, rg and glob" "$(yes_if bash -c 'grep -q "repo-relative" <<< "$1" && grep -q "view, rg and glob" <<< "$1"' _ "$brief")"

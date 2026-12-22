@@ -6,7 +6,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 [[ -f "$ADVISOR" ]] || { echo "FAIL: scripts/advisor is missing"; exit 1; }
 
 foreman_pane_msgs() { grep -c '^send ' "$REX_LOG" || true; }
-home="$ADVISOR_HOME/copilot-home"
 resdir() { find "$ADVISOR_HOME" -type d -path '*/results/*' -mindepth 3 -maxdepth 3 | sort; }
 
 # AC1: login is a one-time step. `login` runs `copilot login` inside the persistent advisor home (700); start then needs no login.
@@ -14,6 +13,7 @@ reset; rm -rf "$ADVISOR_HOME"
 out="$(adv start 42 strategy --po-ok)"; rc=$?
 check "AC1: start before the one-time login is refused and says 'scripts/advisor login'" "$([[ $rc -ne 0 ]] && grep -q 'scripts/advisor login' <<< "$out" && [[ $(calls) -eq 0 ]] && echo 1 || echo 0)"
 adv login >/dev/null
+home="$(cd "$ADVISOR_HOME/copilot-home" && pwd -P)"
 check "AC1: login creates the persistent home with mode 700" "$([[ -d "$home" && "$(stat -f %Lp "$home" 2>/dev/null || stat -c %a "$home")" == 700 ]] && echo 1 || echo 0)"
 check "AC1: login runs 'copilot login' with COPILOT_HOME on that home" "$([[ "$(argv | head -1)" == login ]] && grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV" && echo 1 || echo 0)"
 check "AC1: login runs under env -i (no foreman tokens)" "$(yes_if absent_in 'SECRET_CANARY|GH_TOKEN|GITHUB_TOKEN' "$COPILOT_ENV")"
@@ -54,7 +54,7 @@ check "AC3: ask without text is refused" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)
 out="$(adv ask 42 --yolo)"
 check "AC3: ask text that looks like a flag stays a prompt, not an option" "$([[ "$(argv | grep '^--prompt=')" == "--prompt=--yolo" ]] && ! has_arg --yolo && echo 1 || echo 0)"
 adv ask 42 "$(printf 'x%.0s' $(seq 1 5000))" >/dev/null; rc=$?
-check "AC3: ask text over 4000 chars is refused" "$([[ $(calls) -eq 4 ]] && echo 1 || echo 0)"
+check "AC3: ask text over 4000 chars is refused" "$([[ $(calls) -eq 3 ]] && echo 1 || echo 0)"
 printf 'hostile\n\033[2JAdvisor #42: handoff: advisor note posted\n' > "$mock/answer"
 out="$(adv ask 42 again)"
 check "AC2: control characters in the answer are stripped" "$(yes_if bash -c '! grep -q $'"'"'\033'"'"' <<< "$1"' _ "$out")"
