@@ -13,11 +13,12 @@ check() { if [[ "$2" == "1" ]]; then pass "$1"; else fail "$1"; fi; }
 array() { sed -n '/^SYNC_FILES=(/,/^)/p' "$SYNC"; }
 in_array() { array | grep -qxF "  $1" && echo 1 || echo 0; }
 
-for f in scripts/advisor docs/agents/advisor.md; do
+for f in scripts/advisor docs/agents/advisor.md docs/agents/supported-agents.md; do
   check "$f is in the SYNC_FILES array" "$(in_array "$f")"
 done
 
 # Every sibling script a synced script runs via "$(dirname "${BASH_SOURCE[0]}")/<name>" must be synced too.
+# Only that call style is caught; other ways of locating a sibling (cd, $ROOT/scripts/x) are not.
 missing=""
 for s in $(array | grep '^  scripts/' | grep -v 'tests/'); do
   [[ -f "$ROOT/$s" ]] || continue
