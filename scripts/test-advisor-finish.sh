@@ -56,7 +56,7 @@ sc3="$(find "$ADVISOR_HOME" -type d -path '*/scratch/42-strategy-*' | head -1)";
 adv finish 42 >/dev/null
 check "cleanup: scratch folder is gone after finish" "$([[ -n "$sc3" && ! -e "$sc3" ]] && echo 1 || echo 0)"
 check "cleanup: usage file is kept under results" "$(yes_if bash -c 'find "$1" -path "*/results/42-strategy-*/usage-1.json" | grep -q .' _ "$ADVISOR_HOME")"
-check "cleanup: the persistent Copilot home is not deleted" "$([[ -d "$ADVISOR_HOME/copilot-home" ]] && echo 1 || echo 0)"
+check "cleanup: no persistent Copilot home and no token file is left behind" "$([[ ! -e "$ADVISOR_HOME/copilot-home" && -z "$(find "$ADVISOR_HOME" -type f -name '*token*')" ]] && echo 1 || echo 0)"
 
 # Posting: marker and heading stay on lines 1-2, the rest is in a code fence longer than any backtick run.
 multi() { printf '%s\n%s\n' '<!-- advisor: copilot -->' 'Advisor note (Copilot, not reviewed)' > "$mock/note.md"

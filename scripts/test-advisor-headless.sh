@@ -8,24 +8,37 @@ source "$(dirname "${BASH_SOURCE[0]}")/advisor-test-lib.sh"
 foreman_pane_msgs() { grep -c '^send ' "$REX_LOG" || true; }
 resdir() { find "$ADVISOR_HOME" -type d -path '*/results/*' -mindepth 3 -maxdepth 3 | sort; }
 
-# AC1: login is a one-time step. `login` runs `copilot login` inside the persistent advisor home (700); start then needs no login.
-reset; rm -rf "$ADVISOR_HOME"
+# AC1: the token is stored once, in the keychain; start then needs no login and no pane opens.
+reset; rm -rf "$mock/keychain"
 out="$(adv start 42 strategy --po-ok)"; rc=$?
-check "AC1: start before the one-time login is refused and says 'scripts/advisor login'" "$([[ $rc -ne 0 ]] && grep -q 'scripts/advisor login' <<< "$out" && [[ $(calls) -eq 0 ]] && echo 1 || echo 0)"
-adv login >/dev/null
-home="$(cd "$ADVISOR_HOME/copilot-home" && pwd -P)"
-check "AC1: login creates the persistent home with mode 700" "$([[ -d "$home" && "$(stat -f %Lp "$home" 2>/dev/null || stat -c %a "$home")" == 700 ]] && echo 1 || echo 0)"
-check "AC1: login runs 'copilot login' with COPILOT_HOME on that home" "$([[ "$(argv | head -1)" == login ]] && grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV" && echo 1 || echo 0)"
-check "AC1: login runs under env -i (no foreman tokens)" "$(yes_if absent_in 'SECRET_CANARY|GH_TOKEN|GITHUB_TOKEN' "$COPILOT_ENV")"
-reset
+check "AC1: start before the one-time token step is refused and says 'scripts/advisor token'" "$([[ $rc -ne 0 ]] && grep -q 'scripts/advisor token' <<< "$out" && [[ $(calls) -eq 0 ]] && echo 1 || echo 0)"
+out="$(printf 'ghe.example.com\n2027-03-01\n%s\n' "$TEST_TOKEN" | adv token)"; rc=$?
+check "AC1: token step stores the token under the keychain item and prints 'stored' with the length only" "$([[ $rc -eq 0 && "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE")" == "$TEST_TOKEN" ]] && grep -q "stored, token length ${#TEST_TOKEN}, host ghe.example.com" <<< "$out" && echo 1 || echo 0)"
+check "AC1: the token step never prints the token" "$(yes_if absent_in "$TEST_TOKEN" <(echo "$out"; echo x))"
+check "AC1: the token is not in any security argument (the prompt form is used)" "$(yes_if absent_in "$TEST_TOKEN" "$mock/security.log")"
+check "AC1: host and expiry are stored in their own items" "$([[ "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-host")" == ghe.example.com && "$(cat "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-expiry")" == 2027-03-01 ]] && echo 1 || echo 0)"
+out="$(adv token --check)"
+check "AC1: token --check prints host, length, expiry and days left, makes no copilot request" "$([[ $(calls) -eq 0 ]] && grep -qE "host ghe.example.com, token length ${#TEST_TOKEN}, expiry 2027-03-01, days left [0-9-]+" <<< "$out" && echo 1 || echo 0)"
+adv token --check --live >/dev/null
+check "AC1: token --check --live sends one request with the env token" "$([[ $(calls) -eq 1 ]] && grep -qx "COPILOT_GITHUB_TOKEN=$TEST_TOKEN" "$COPILOT_ENV" && echo 1 || echo 0)"
 out="$(adv start 42 strategy --po-ok)"; rc=$?
-check "AC1: after login, start needs no login and succeeds" "$([[ $rc -eq 0 && $(calls) -eq 1 ]] && echo 1 || echo 0)"
+check "AC1: after the token step, start needs no login and succeeds" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
 check "AC1: no pane opens (no rex split)" "$([[ $(splits) -eq 0 ]] && echo 1 || echo 0)"
-check "AC1: every start uses the same persistent COPILOT_HOME, not a fresh one" "$(yes_if grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV")"
+check "AC1: copilot gets the token and host in its environment only" "$(yes_if bash -c 'grep -qx "COPILOT_GITHUB_TOKEN='"$TEST_TOKEN"'" "$COPILOT_ENV" && grep -qx "COPILOT_GH_HOST=ghe.example.com" "$COPILOT_ENV"' _)"
+check "AC1: the token is in no copilot argument, no output file and not in the foreman's output" "$(yes_if bash -c '! argv | grep -q "'"$TEST_TOKEN"'" && ! grep -rqF "'"$TEST_TOKEN"'" "$1" --exclude=env && ! grep -qF "'"$TEST_TOKEN"'" <<< "$2"' _ "$ADVISOR_HOME" "$out")"
+check "AC1: no token file under the advisor folder (names checked)" "$([[ -z "$(find "$ADVISOR_HOME" -type f \( -name '*token*' -o -name 'hosts.json' -o -name 'apps.json' \))" ]] && echo 1 || echo 0)"
 adv clear 42 >/dev/null
-adv start 43 research --po-ok >/dev/null
-check "AC1: a later session reuses the same home" "$(yes_if grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV")"
-adv clear 43 >/dev/null
+out="$(adv token --forget)"
+check "AC1: token --forget removes all three items" "$([[ -z "$(ls "$mock/keychain")" ]] && echo 1 || echo 0)"
+reset; printf '%s\n' "$(date -v+3d +%Y-%m-%d 2>/dev/null || date -d '+3 days' +%Y-%m-%d)" > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE-expiry"
+out="$(adv start 42 strategy --po-ok)"
+check "AC1: a PAT expiring within 7 days is warned about on start" "$(yes_if grep -q 'PAT expires in [0-3] days' <<< "$out")"
+adv clear 42 >/dev/null
+check "AC1: the script never turns tracing on (set -x / xtrace)" "$(yes_if bash -c '! grep -vE "^[[:space:]]*#" "$1" | grep -qE "set -[a-z]*x|xtrace"' _ "$ADVISOR")"
+reset; printf '%s\n' "$TEST_TOKEN" > "$mock/note-body"; write_note "leaked $TEST_TOKEN here"
+adv start 42 strategy --po-ok >/dev/null; out="$(adv finish 42)"
+check "AC1: a note containing the stored token is refused as 'secret', nothing posted" "$([[ $(comments) -eq 0 ]] && grep -q 'no valid note.md: secret' <<< "$out" && echo 1 || echo 0)"
+reset
 
 # AC2: the answer comes back to the foreman's shell; the advisor is open until finished.
 reset
@@ -45,7 +58,7 @@ out="$(adv ask 42 what about pricing?)"; rc=$?
 check "AC3: ask exits 0 and prints the answer" "$([[ $rc -eq 0 ]] && grep -q 'stub answer, turns so far: 2' <<< "$out" && echo 1 || echo 0)"
 check "AC3: ask resumes the same session id with --resume=<id>" "$([[ "$(argv | grep '^--resume=')" == "--resume=$sid1" ]] && echo 1 || echo 0)"
 check "AC3: ask sends the foreman's text as the prompt" "$([[ "$(argv | grep '^--prompt=')" == "--prompt=what about pricing?" ]] && echo 1 || echo 0)"
-check "AC3: ask keeps the allowlist and the persistent home" "$(yes_if bash -c 'has_arg --available-tools=view,rg,glob,web_fetch,create,apply_patch && grep -qx "COPILOT_HOME='"$home"'" "$COPILOT_ENV"' _)"
+check "AC3: ask keeps the allowlist and the token env, and resumes inside the same scratch home" "$(yes_if bash -c 'has_arg --available-tools=view,rg,glob,web_fetch,create,apply_patch && grep -qx "COPILOT_GITHUB_TOKEN='"$TEST_TOKEN"'" "$COPILOT_ENV" && grep -q "^COPILOT_HOME=.*/scratch/42-strategy-[0-9]*-[0-9]*/copilot-home$" "$COPILOT_ENV"' _)"
 check "AC3: ask does not create a new session" "$(yes_if bash -c '! has_arg --session-id' _)"
 out="$(adv ask 43 hi)"; rc=$?
 check "AC3: ask for an issue with no open advisor is refused" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"

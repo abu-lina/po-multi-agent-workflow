@@ -12,7 +12,7 @@ reset
 adv start 42 strategy --po-ok >/dev/null
 scratch="$(scratch_of)"
 [[ -f "$COPILOT_ARGV" ]] || { echo "FAIL: copilot never ran"; exit 1; }
-home="$(cd "$ADVISOR_HOME/copilot-home" && pwd -P)"
+home="$scratch/copilot-home"
 
 # AC3: scratch folder outside the repo, no worktree, no pane.
 check "AC3: no rex split (no pane)" "$([[ $(splits) -eq 0 ]] && echo 1 || echo 0)"
@@ -28,18 +28,18 @@ check "sec: the only allowed tool is writing note.md (no shell at all)" "$([[ "$
 check "sec: git and gh are denied outright" "$(yes_if bash -c 'has_arg "--deny-tool=shell(git:*)" && has_arg "--deny-tool=shell(gh:*)"' _)"
 check "sec: the repo root is not given to Copilot (no --add-dir)" "$(yes_if absent_in '--add-dir' <(argv; echo x))"
 check "sec: copilot runs under env -i" "$(yes_if grep -q 'env -i' "$ADVISOR")"
-check "sec: foreman secrets don't reach Copilot's environment" "$(yes_if absent_in 'SECRET_CANARY|GH_TOKEN|GITHUB_TOKEN' "$COPILOT_ENV")"
-check "sec: environment is HOME, PATH, TERM, LANG, COPILOT_HOME (+ shell-set PWD, SHLVL, _, OLDPWD)" \
-  "$([[ -z "$(cut -d= -f1 "$COPILOT_ENV" | grep -vxE 'HOME|PATH|TERM|LANG|COPILOT_HOME|PWD|SHLVL|_|OLDPWD')" ]] && echo 1 || echo 0)"
+check "sec: foreman secrets don't reach Copilot's environment (only the advisor PAT does)" "$(yes_if absent_in 'SECRET_CANARY|^GH_TOKEN|^GITHUB_TOKEN' "$COPILOT_ENV")"
+check "sec: environment is HOME, PATH, TERM, LANG, COPILOT_HOME COPILOT_GITHUB_TOKEN (+ shell-set PWD, SHLVL, _, OLDPWD)" \
+  "$([[ -z "$(cut -d= -f1 "$COPILOT_ENV" | grep -vxE 'HOME|PATH|TERM|LANG|COPILOT_HOME|COPILOT_GITHUB_TOKEN|PWD|SHLVL|_|OLDPWD')" ]] && echo 1 || echo 0)"
 check "sec: HOME is the scratch folder, so ~ points at nothing real" "$(yes_if grep -qx "HOME=$scratch" "$COPILOT_ENV")"
-check "sec: COPILOT_HOME is the persistent advisor home (physical path), outside the scratch folder" "$([[ "$scratch" != "$home"/* ]] && grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV" && echo 1 || echo 0)"
-check "sec: the persistent home is mode 700 and so is the advisor folder" "$([[ "$(stat -f %Lp "$home" 2>/dev/null || stat -c %a "$home")" == 700 && "$(stat -f %Lp "$ADVISOR_HOME" 2>/dev/null || stat -c %a "$ADVISOR_HOME")" == 700 ]] && echo 1 || echo 0)"
+check "sec: COPILOT_HOME is fresh inside scratch, no persistent Copilot home exists" "$([[ -d "$home" ]] && grep -qx "COPILOT_HOME=$home" "$COPILOT_ENV" && [[ ! -e "$ADVISOR_HOME/copilot-home" ]] && echo 1 || echo 0)"
+check "sec: the advisor folder is mode 700" "$([[ "$(stat -f %Lp "$ADVISOR_HOME" 2>/dev/null || stat -c %a "$ADVISOR_HOME")" == 700 ]] && echo 1 || echo 0)"
 for f in --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --no-ask-user --deny-tool=github-mcp-server --deny-tool=memory; do
   check "sec: copilot gets $f" "$(yes_if has_arg "$f")"
 done
 check "sec: available-tools is exactly view, rg, glob, web_fetch, create, apply_patch (one writer per model family)" "$([[ "$(argv | grep '^--available-tools')" == "--available-tools=view,rg,glob,web_fetch,create,apply_patch" ]] && echo 1 || echo 0)"
 check "sec: no bash, edit, sql, task, skill, agent or MCP tool is available" "$(yes_if absent_in 'bash|edit|sql|task|skill|agent|github-mcp|rea-' <(argv | grep '^--available-tools'; echo x))"
-check "sec: the login and session home can't be read or written" "$(yes_if bash -c 'has_arg "--deny-tool=read('"$home"'/**)" && has_arg "--deny-tool=write('"$home"'/**)"' _)"
+check "sec: the scratch Copilot home can't be read or written" "$(yes_if bash -c 'has_arg "--deny-tool=read('"$home"'/**)" && has_arg "--deny-tool=write('"$home"'/**)"' _)"
 check "sec: snapshot has tracked files" "$([[ -f "$scratch/repo/README.md" ]] && echo 1 || echo 0)"
 check "sec: snapshot has no untracked .env.local" "$([[ ! -e "$scratch/repo/.env.local" ]] && echo 1 || echo 0)"
 check "sec: the script wrote the issue into scratch (gh ran in the script)" "$([[ -s "$scratch/issue.json" ]] && grep -q '^issue view 42 -R acme/proj' "$GH_LOG" && echo 1 || echo 0)"
@@ -105,10 +105,9 @@ check "AC5: brief no longer mentions /exit or a pane" "$(yes_if bash -c '! grep 
 adv clear 42 >/dev/null
 
 mkdir -p "$T/real"; ln -s "$T/real" "$T/linkhome"
-reset; ADVISOR_HOME="$T/linkhome/h" adv login >/dev/null; ADVISOR_HOME="$T/linkhome/h" adv start 42 strategy --po-ok >/dev/null
+reset; ADVISOR_HOME="$T/linkhome/h" adv start 42 strategy --po-ok >/dev/null
 sc5="$(grep -m1 '^SCRATCH=' "$(find "$T/real" -path '*/open/env' | head -1)" | cut -d= -f2-)"
 check "write rule: an ADVISOR_HOME reached through a symlink still gives a physical scratch path" "$([[ "$sc5" == "$(cd "$T/real" && pwd -P)"/* ]] && echo 1 || echo 0)"
-check "write rule: and a physical persistent home in COPILOT_HOME" "$(yes_if grep -qx "COPILOT_HOME=$(cd "$T/real" && pwd -P)/h/copilot-home" "$COPILOT_ENV")"
 ADVISOR_HOME="$T/linkhome/h" adv clear 42 >/dev/null
 
 finish

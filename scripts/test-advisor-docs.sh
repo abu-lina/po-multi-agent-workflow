@@ -18,17 +18,18 @@ check "decisions 16 and 17 are kept, marked superseded" "$([[ $(grep -c 'Superse
 
 adv_md() { cat "$ROOT/docs/agents/advisor.md" 2>/dev/null; }
 fm() { cat "$ROOT/docs/agents/foreman.md" 2>/dev/null; }
-# #1222 AC8: where the token lives, its permissions, web_fetch for all URLs and what it exposes, login once.
-check "AC8: advisor.md says where the Copilot home (and token) lives" "$(adv_md | grep -q '~/.po-advisor/copilot-home' && adv_md | grep -qiE 'token (is|lives|sits|was)' && echo 1 || echo 0)"
-check "AC8: advisor.md gives the permissions 700 and 600" "$(adv_md | grep -q '700' && adv_md | grep -q '600' && echo 1 || echo 0)"
+# #1222 AC8: where the token lives, its permissions, web_fetch for all URLs and what it exposes, set up once.
+check "AC8: advisor.md says the token lives in the login keychain only, with the item name" "$(adv_md | grep -qi 'login keychain' && adv_md | grep -q 'po-advisor-copilot' && adv_md | grep -qi 'no token file' && echo 1 || echo 0)"
+check "AC8: advisor.md gives the permissions 700 and 600 and says the PAT has only Copilot Requests" "$(adv_md | grep -q '700' && adv_md | grep -q '600' && adv_md | grep -q 'Copilot Requests' && echo 1 || echo 0)"
 check "AC8: advisor.md says web_fetch allows all URLs by PO decision and names exfiltration" "$(adv_md | grep -qi 'all URLs' && adv_md | grep -qi 'PO decision' && adv_md | grep -qi 'exfiltrat' && echo 1 || echo 0)"
-check "AC8: advisor.md says a login is needed only once" "$(adv_md | grep -qi 'login .*once\|once.*login' && adv_md | grep -q 'scripts/advisor login' && echo 1 || echo 0)"
-check "advisor.md no longer describes a pane or 'login every run'" "$([[ -s "$ROOT/docs/agents/advisor.md" ]] && ! adv_md | grep -qiE 'advisor pane|fresh .COPILOT_HOME. is fresh|login every run|Copilot asks before it fetches' && echo 1 || echo 0)"
-# Real sessions (2026-12-22, CLI 1.0.106): each of the four proofs is recorded as tested or untested.
-for t in 'token location' 'resume keeps context' 'unlisted tool denied' 'web_fetch headless'; do
+check "AC8: advisor.md says the token is set up once with scripts/advisor token, and covers expiry and renewal" "$(adv_md | grep -qi 'once' && adv_md | grep -q 'scripts/advisor token' && adv_md | grep -qi 'expir' && adv_md | grep -qi 'renew' && echo 1 || echo 0)"
+check "advisor.md says the advisor runs under the company GHE tenant" "$(adv_md | grep -q 'mercedes-benz.ghe.com' && echo 1 || echo 0)"
+check "advisor.md no longer describes a pane, copilot login or a persistent Copilot home" "$([[ -s "$ROOT/docs/agents/advisor.md" ]] && ! adv_md | grep -qiE 'advisor pane|login every run|Copilot asks before it fetches|scripts/advisor login' && echo 1 || echo 0)"
+# Real sessions (2026-12-22, CLI 1.0.106): each proof is recorded as tested or untested.
+for t in 'copilot login not saved' 'env token works' 'resume keeps context' 'unlisted tool denied' 'web_fetch headless'; do
   check "advisor.md records the real-session result for: $t" "$(adv_md | grep -iE "^- \*\*(Tested|Untested) 2026-12-22\*\* .*$t" | grep -q '1.0.106' && echo 1 || echo 0)"
 done
-check "foreman.md: the foreman relays PO questions with scripts/advisor ask, then finish" "$(fm | grep -q 'scripts/advisor ask' && fm | grep -q 'scripts/advisor finish' && fm | grep -q 'scripts/advisor login' && echo 1 || echo 0)"
+check "foreman.md: the foreman relays PO questions with scripts/advisor ask, then finish" "$(fm | grep -q 'scripts/advisor ask' && fm | grep -q 'scripts/advisor finish' && fm | grep -q 'scripts/advisor token' && echo 1 || echo 0)"
 check "foreman.md: no pane wait for an advisor" "$(! fm | grep -qE 'advisor.*pane|signal in this pane' && echo 1 || echo 0)"
 
 echo ""

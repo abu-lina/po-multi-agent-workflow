@@ -32,6 +32,8 @@ export ADVISOR_HOME="$T/home"
 export REX_SESSION=ses1 REX_BLOCK=blk1
 export REX_LOG="$mock/rex.log" GH_LOG="$mock/gh.log" COPILOT_ARGV="$mock/copilot.argv" COPILOT_ENV="$mock/copilot.env"
 export MOCK_DIR="$mock"
+export ADVISOR_KEYCHAIN_SERVICE=test-po-advisor   # never the real keychain item
+TEST_TOKEN=kc-test-token-xyz
 export SECRET_CANARY=must-not-reach-copilot
 : > "$REX_LOG"; : > "$GH_LOG"
 
@@ -92,7 +94,25 @@ fi
 exit 0
 STUB
 } > "$bin/copilot"
-chmod +x "$bin/rex" "$bin/gh" "$bin/copilot"
+# security: a keychain stand-in, one file per service under $MOCK_DIR/keychain. Tests never touch a real keychain.
+# add-generic-password with no -w value reads the secret from stdin, like the TTY prompt of the real one.
+cat > "$bin/security" <<'STUB'
+#!/usr/bin/env bash
+KC="$MOCK_DIR/keychain"; mkdir -p "$KC"
+printf '%s\n' "$*" >> "$MOCK_DIR/security.log"
+sub="$1"; shift; svc=""; wval=""; hasw=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in -s) svc="$2"; shift ;; -a) shift ;; -w) hasw=1; if [[ $# -gt 1 && "$2" != -* ]]; then wval="$2"; shift; fi ;; esac
+  shift
+done
+case "$sub" in
+  find-generic-password) [[ -f "$KC/$svc" ]] || exit 44; cat "$KC/$svc" ;;
+  add-generic-password) [[ -z "$wval" ]] && read -r wval; printf '%s\n' "$wval" > "$KC/$svc" ;;
+  delete-generic-password) [[ -f "$KC/$svc" ]] || exit 44; rm -f "$KC/$svc" ;;
+esac
+exit 0
+STUB
+chmod +x "$bin/security" "$bin/rex" "$bin/gh" "$bin/copilot"
 printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
 
 adv() { (cd "$repo" && PATH="$bin:$PATH" bash "$ADVISOR" "$@" 2>&1); }
@@ -101,7 +121,7 @@ splits() { grep -c '^split ' "$REX_LOG" || true; }
 comments() { grep -c '^issue comment' "$GH_LOG" || true; }
 reset() {
   rm -rf "$ADVISOR_HOME" "$COPILOT_ARGV" "$COPILOT_ARGV".* "$COPILOT_ENV" "$mock/note.md" "$mock/posted.md" "$mock/calls" "$mock/sessions" "$mock/answer" "$mock/denied"
-  mkdir -p "$ADVISOR_HOME/copilot-home"   # the one-time login has happened
+  rm -rf "$mock/keychain" "$mock/security.log"; mkdir -p "$mock/keychain"; echo "$TEST_TOKEN" > "$mock/keychain/$ADVISOR_KEYCHAIN_SERVICE"   # the one-time token step has happened
   : > "$REX_LOG"; : > "$GH_LOG"
   printf '{"title":"t","body":"b","labels":[],"comments":[]}' > "$mock/issue.json"
   rm -f "$mock/rc"
