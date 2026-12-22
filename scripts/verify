@@ -24,6 +24,7 @@ bash scripts/test-lane-gh-host.sh
 bash scripts/test-lane-prompt-poll.sh
 bash scripts/test-lane-signal-notify.sh
 bash scripts/test-lane-claude-only.sh
+bash scripts/test-advisor-headless.sh
 bash scripts/test-advisor-refusals.sh
 bash scripts/test-advisor-permissions.sh
 bash scripts/test-advisor-finish.sh
