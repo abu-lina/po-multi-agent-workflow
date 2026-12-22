@@ -75,7 +75,7 @@ for f in --allow-all --yolo --allow-all-paths --allow-all-tools; do
   check "AC19: copilot argv has no $f" "$(yes_if bash -c '! has_arg "$1"' _ "$f")"
 done
 check "AC19: the script has no blanket flag in code (comments may name them; --allow-all-urls is the PO decision)" "$(yes_if bash -c '! grep -vE "^[[:space:]]*#" "$1" | grep -qE -e "--yolo|--allow-all([^-]|$)|--allow-all-(paths|tools)"' _ "$ADVISOR")"
-check "AC19: argv carries no env values or tokens" "$(yes_if absent_in 'ghp_|sk-|must-not-reach|api[_-]?key=' <(argv | grep -v '^--deny-tool='; echo x))"
+check "AC19: argv carries no env values or tokens" "$(yes_if absent_in 'ghp_|(^|[^a-z])sk-|must-not-reach|api[_-]?key=' <(argv | grep -v '^--deny-tool='; echo x))"
 
 # AC14: models and effort per job, and the one-session override.
 check "AC14: strategy runs claude-fable-5.2 at max" "$([[ "$(arg_after --model)" == claude-fable-5.2 && "$(arg_after --reasoning-effort)" == max ]] && echo 1 || echo 0)"
