@@ -168,10 +168,16 @@ _lane_bg_pid() {
   printf '%s\n' "$pid"
 }
 
+# All descendants of a PID, so tool processes such as dev servers stop with the lane.
+_lane_tree() {
+  local c
+  for c in $(pgrep -P "$1"); do printf '%s\n' "$c"; _lane_tree "$c"; done
+}
+
 _lane_bg_stop() {
   local pid kids i=0
   pid="$(_lane_bg_pid "$1")" || return 0
-  kids="$(pgrep -P "$pid")"
+  kids="$(_lane_tree "$pid")"
   # Runner first, so it doesn't report the claude it loses as an exited lane.
   kill "$pid" 2>/dev/null
   # shellcheck disable=SC2086 # one PID per word
@@ -194,9 +200,11 @@ _lane_bg_launch() {
 }
 
 _lane_bg_run() {
-  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 rc denied msg=""
+  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 rc denied msg
   cd "$dir" || return 1
   log="$dir/.lane.log"
+  # The agent can plant a symlink here; >> would append through it.
+  [[ -L "$log" ]] && rm -f "$log"
   [[ -f "$log" ]] && start="$(wc -l < "$log")"
   rm -f .lane-signal-sent
   local id_flag=(--session-id "$sid")
@@ -204,16 +212,18 @@ _lane_bg_run() {
   # Explicit: a user-level defaultMode of bypassPermissions would skip the project allowlist.
   claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" >> "$log" 2>&1
   rc=$?
+  (( rc == 0 )) && [[ -f .lane-signal-sent ]] && return 0
+  # The hook kept the lane's own signal because delivery failed: retry it rather than replace it.
+  if [[ -f .lane-signal ]]; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
+    return
+  fi
   # Only this run's result lines; tool output inside them is JSON-escaped, so an agent can't fake one.
   denied="$(tail -n +"$((start + 1))" "$log" |
     jq -R 'fromjson? | select(.type == "result") | (.permission_denials // []) | length' 2>/dev/null |
     awk '{ s += $1 } END { print s + 0 }')"
-  if (( denied > 0 )); then
-    msg="blocked: tool denied, see .lane.log"
-  elif (( rc != 0 )) || [[ ! -f .lane-signal-sent ]]; then
-    msg="blocked: lane process exited (see .lane.log)"
-  fi
-  [[ -n "$msg" ]] || return 0
+  msg="blocked: lane process exited (see .lane.log)"
+  (( denied > 0 )) && msg="blocked: tool denied, see .lane.log"
   # rm, then noclobber, so a planted symlink is never written through. The Stop hook delivers it.
   rm -f .lane-signal
   (set -C; printf '%s\n' "$msg" > .lane-signal) 2>/dev/null || return 1
@@ -230,7 +240,7 @@ _lane_open() {
   _lane_is_ui "$issue" &&
     printf 'warning: #%s is a UI issue; a background lane has no dev-server pane and no ui-taste gate\n' "$issue" >&2
   sid="$(uuidgen | tr '[:upper:]' '[:lower:]')" || return 1
-  printf 'LANE_MODE=background\nLANE_SESSION_ID=%s\n' "$sid" >> "$dir/.env.lane" ||
+  printf 'LANE_MODE=background\nLANE_SESSION_ID=%s\nLANE_MODEL=%s\n' "$sid" "$model" >> "$dir/.env.lane" ||
     { printf 'could not write %s/.env.lane\n' "$dir" >&2; return 1; }
   _lane_bg_launch "$issue" "$dir" "$model" "$sid" new "$(_lane_prompt "$issue")" || return 1
   pid="$(_lane_env "$dir" LANE_PID)"
@@ -397,7 +407,7 @@ lane() {
       # Clear stale signal state from the previous session (.lane-signal-fallback: pre-#88 worktrees).
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
-      sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d;/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_PID=/d' "$dir/.env.lane"
+      sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d;/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane"
       printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$dir/.env.lane"
       # Sync Claude Code hooks from main checkout so the worktree runs the latest version.
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null
@@ -410,7 +420,7 @@ lane() {
   [[ -z "$slug" ]] && { echo "new lane needs a slug: lane $issue <slug>" >&2; return 1; }
   # At most three lanes at once, pane and background alike (docs/agents/foreman.md).
   local open=() d
-  for d in "$root/.worktrees"/*/; do [[ -d "$d" ]] && open+=("$(basename "$d")"); done
+  for d in "$root/.worktrees"/[0-9]*-*/; do [[ -d "$d" ]] && open+=("$(basename "$d")"); done
   if (( ${#open[@]} >= 3 )); then
     printf 'refusing lane #%s: %s lanes are open (%s); finish one with scripts/lane done <issue> first\n' \
       "$issue" "${#open[@]}" "${open[*]}" >&2
@@ -469,7 +479,8 @@ lane_reply() {
   sid="$(_lane_env "$dir" LANE_SESSION_ID)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { printf 'lane #%s has no valid LANE_SESSION_ID in .env.lane\n' "$issue" >&2; return 1; }
   rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-undelivered"
-  model="$(_lane_default_model "$(_lane_type "$issue")")"
+  model="$(_lane_env "$dir" LANE_MODEL)"
+  [[ "$model" =~ ^[A-Za-z0-9._-]+$ ]] || model="$(_lane_default_model "$(_lane_type "$issue")")"
   _lane_bg_launch "$issue" "$dir" "$model" "$sid" resume "$answer" || return 1
   printf 'lane #%s: resumed session %s, pid %s\n' "$issue" "$sid" "$(_lane_env "$dir" LANE_PID)"
 }
@@ -479,7 +490,8 @@ lane_log() {
   [[ "$lines" =~ ^[0-9]+$ ]] || { echo "usage: scripts/lane log <issue> [lines]" >&2; return 1; }
   dir="$(_lane_main_dir "$issue")" || return 1
   [[ -f "$dir/.lane.log" ]] || { printf 'lane #%s has no .lane.log\n' "$issue" >&2; return 1; }
-  tail -n "$lines" "$dir/.lane.log"
+  # The agent can write .lane.log directly: strip control characters before they reach a terminal.
+  tail -n "$lines" "$dir/.lane.log" | LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
 
 # Create and populate the worktree for a lane whose remote branch already exists.
