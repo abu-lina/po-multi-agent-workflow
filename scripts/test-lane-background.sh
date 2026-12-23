@@ -443,14 +443,15 @@ kill -9 "$lpid" 2>/dev/null; lane 'done' 104 --force > /dev/null 2>&1
 
 # AC4: the default limit is 5 lanes
 mock_reset
-mkdir -p "$repo/.worktrees/201-fake" "$repo/.worktrees/202-fake" "$repo/.worktrees/203-fake"
+# Open after AC20: 102-beta and 103-gamma.
+mkdir -p "$repo/.worktrees/201-fake" "$repo/.worktrees/202-fake"
 out="$(lane start 105 eps --background)"
 check "AC4: with 4 lanes open, the default limit doesn't refuse" "$(yes_if not grep -q refusing <<< "$out")"
-mkdir -p "$repo/.worktrees/204-fake"
+mkdir -p "$repo/.worktrees/203-fake"
 out="$(lane start 105 eps --background)"; rc=$?
 check "AC4: with 5 lanes open, the default limit refuses and names them" \
-  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q refusing <<< "$2" && grep -q 204-fake <<< "$2"' _ "$rc" "$out")"
-rmdir "$repo"/.worktrees/20[1-4]-fake
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q refusing <<< "$2" && grep -q 203-fake <<< "$2"' _ "$rc" "$out")"
+rmdir "$repo"/.worktrees/20[1-3]-fake
 
 # AC23: foreman.md states the limit of 5 and the LANE_MAX override
 f="$SCRIPTS/../docs/agents/foreman.md"
