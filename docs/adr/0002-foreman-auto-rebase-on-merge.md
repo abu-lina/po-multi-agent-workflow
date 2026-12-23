@@ -1,5 +1,7 @@
 # Foreman auto-rebases remaining lanes after each merge
 
+**Superseded 2026-12-23 by #93:** the foreman rebases a lane only while it is idle, never while it runs. See `docs/agents/foreman.md` Stage 6.
+
 AGENTS.md rule 5 prohibits rebase unless the owner asks in the session. For the foreman workflow with up to 3 parallel lanes, we deviate: when one lane merges, the foreman immediately runs `git fetch origin main && git rebase origin/main` in every other active lane's worktree.
 
 Without this, parallel lanes accumulate rebase debt. The longer the gap, the more likely a conflict-heavy rebase at PR time. The foreman doing it immediately after each merge keeps the gap small and conflicts rare.

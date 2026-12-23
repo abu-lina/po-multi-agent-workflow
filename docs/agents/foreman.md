@@ -151,7 +151,7 @@ If code review forces a fix:
 2. Foreman writes a TRAP memory file to `~/.claude/projects/.../memory/`.
 3. Lane updates `docs/ai/learnings/<issue>.md`.
 
-## Stage 6 — PR, merge and rebase
+## Stage 6: PR, merge and rebase
 
 1. Open PR (draft if still fixing, ready when clean):
    ```bash
@@ -161,13 +161,13 @@ If code review forces a fix:
    ```
 2. The owner merges, one PR at a time. The foreman never merges.
 
-3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked). Leave a running lane alone.
+3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked).
    ```bash
    git -C .worktrees/<other-issue>-<slug> fetch origin main
    git -C .worktrees/<other-issue>-<slug> rebase origin/main
    git -C .worktrees/<other-issue>-<slug> push --force-with-lease
    ```
-   Never `--force`, never push `main`. A running lane waits until it goes idle.
+   Never `--force`, never push `main`. A running lane waits; rebase it when it next goes idle.
 
 4. **Rebase conflict:** run `git rebase --abort` in that worktree, then brief the lane: rebase onto `origin/main`, resolve, rerun `scripts/verify`, push with `--force-with-lease`, hand off again.
 
@@ -282,7 +282,7 @@ A lane is blocked when it fires a block signal without reaching Handoff.
 2. Classify: can the foreman resolve this, or does it need PO input?
    - **Foreman can resolve** (e.g., ambiguous AC with an obvious answer): relay the resolution directly to the lane and let it continue.
    - **PO input needed**: surface the specific question to the PO in one sentence. Wait for answer. Relay to lane.
-3. If the block requires a schema migration: stop the lane, run Stage 1 (Issue Maturation) for a new migration issue, start a new lane for it, merge it first, then rebase and resume the original lane.
+3. If the block requires a schema migration: stop the lane, run Stage 1 (Issue Maturation) for a new migration issue, start a new lane for it, merge it first, then the foreman rebases the original lane onto `origin/main` (Stage 6) and resumes it.
 4. If the lane cannot proceed after two relays: close the lane worktree, update the issue with findings, and return the issue to `ready` for re-shaping.
 
 **Never** unblock a lane by writing code in the foreman session.

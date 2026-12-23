@@ -20,7 +20,7 @@ If none of these apply (an ad-hoc session in the main checkout), you still follo
 2. Stage by explicit path: `git add <file>`. Never `git add -A`, `git add .` or `git commit -a`.
 3. Never commit `.env*` files, keys, tokens or anything that looks like a secret. If one slips into a diff, stop and report.
 4. Push only your own feature branch (`<type>/<issue>-<slug>`). Never push to `main`.
-5. Never merge. Don't rebase, run `git pull --rebase` or force-push, unless the owner asks in this session. One exception: Only the foreman may rebase a lane branch onto `origin/main` and push it with `--force-with-lease`; never `--force`, never `main`. A lane rebases only when the foreman asks. The owner merges, one PR at a time.
+5. Never merge. Don't rebase, run `git pull --rebase` or force-push, unless the owner asks in this session. Only the foreman may rebase a lane branch onto `origin/main` and push it with `--force-with-lease`; never `--force`, never `main`. A lane rebases only when the foreman asks. The owner merges, one PR at a time.
 6. Open the PR as a draft at first push with `Closes #<issue>` in the body.
 7. Conventional commits: `fix:`, `feat:`, `refactor:`, `test:`, `chore:`, `docs:`, `ci:`. Scope is the `area:*` label without the prefix.
 8. Don't delete files you didn't create unless the issue asks for it. Don't bypass hooks (`--no-verify`).
