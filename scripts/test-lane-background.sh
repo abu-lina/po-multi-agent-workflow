@@ -373,9 +373,19 @@ echo 30 > "$mock/sleep"
 lane start 104 --background > /dev/null
 spid="$(sleep_pid)"; pid="$(env_get 104-delta LANE_PID)"
 check "AC17: status shows a live background runner as running" "$(yes_if grep -qw running <<< "$(row 104-delta)")"
+# The agent may have written its signal already; the Stop hook never ran, so the run was killed.
+echo "blocked: mid-run" > "$(wt 104-delta)/.lane-signal"
 kill -9 "$pid"; gone "$pid"
 check "AC17: status shows a killed background runner as dead" "$(yes_if grep -qw dead <<< "$(row 104-delta)")"
-kill "$spid" 2>/dev/null; sleep 0.3
+lane start 104 --background > /dev/null
+check "AC14: restart kills what a killed runner left behind" "$(yes_if gone "$spid")"
+kill "$spid" 2>/dev/null; wait_bg 104-delta
+# LANE_PID is agent-writable: a forged one naming a group outside the lane kills nothing.
+set -m; sleep 30 & fpid=$!; set +m
+sed -i '' '/^LANE_PID=/d' "$(wt 104-delta)/.env.lane"; echo "LANE_PID=$fpid" >> "$(wt 104-delta)/.env.lane"
+lane start 104 --background > /dev/null; wait_bg 104-delta
+check "AC14: a forged LANE_PID outside the lane is not killed" "$(yes_if running "$fpid")"
+kill "$fpid" 2>/dev/null
 
 # AC18: no blocked: after a delivered handoff; one message for a lane with no signal
 mock_reset
