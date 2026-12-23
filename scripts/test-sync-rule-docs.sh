@@ -37,7 +37,7 @@ check "AC5: foreman.md lane limit is 5, no 3-lane limit anywhere in docs/agents"
 # AC9
 rule() { grep -E "^$1\\. " "$ROOT/AGENTS.md"; }
 check "AC9: AGENTS.md rule 1 names the foreman's idle-lane rebase as the exception" "$(rule 1 | grep -qiE 'except.*foreman.*idle' && echo 1 || echo 0)"
-check "AC9: AGENTS.md rule 5 has no owner-asks trigger for a rebase" "$(! rule 5 | grep -qiE 'owner asks' && rule 5 | grep -qE 'only the foreman' && echo 1 || echo 0)"
+check "AC9: AGENTS.md rule 5 has no owner-asks trigger for a rebase" "$(! rule 5 | grep -qiE 'owner asks' && rule 5 | grep -qiE 'only the foreman' && echo 1 || echo 0)"
 check "AC9: no rebase hit in docs/agents names the owner as a trigger" "$(! hits | grep -iE 'owner (asks|says|tells)' | grep -qv '^$' && echo 1 || echo 0)"
 # AC10
 check "AC10: Stage 6 checks clean git status, fresh .lane-signal and rebase in progress" "$(stage6 | grep -qF 'git status' && stage6 | grep -qF '.lane-signal' && stage6 | grep -qiE 'rebase in progress' && echo 1 || echo 0)"

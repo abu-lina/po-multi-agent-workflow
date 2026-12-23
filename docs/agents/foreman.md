@@ -161,11 +161,11 @@ If code review forces a fix:
    ```
 2. The owner merges, one PR at a time. The foreman never merges.
 
-3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked).
+3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked). Before each rebase, check in that worktree: `git status` is clean, there is no fresh `.lane-signal` the foreman hasn't read, and no rebase in progress. If any check fails, skip the lane and brief it (or wait until it goes idle).
    ```bash
    git -C .worktrees/<other-issue>-<slug> fetch origin main
    git -C .worktrees/<other-issue>-<slug> rebase origin/main
-   git -C .worktrees/<other-issue>-<slug> push --force-with-lease
+   git -C .worktrees/<other-issue>-<slug> push --force-with-lease origin <branch>
    ```
    Never `--force`, never push `main`. A running lane waits; rebase it when it next goes idle.
 
@@ -255,7 +255,7 @@ If any step fails, the error names it (`handover failed at step: ...`) and this 
 ## Parallel lanes
 
 **Rules:**
-- Maximum 5 active lanes at once (`LANE_MAX`).
+- Maximum 5 active lanes at once (`LANE_MAX`; the override arrives in #89).
 - No two active lanes may share an `area:*` label. If lanes A and B both have `area:auth`, one must wait.
 - The owner merges, one PR at a time.
 - After each merge, rebase the other active lanes onto `origin/main` only when they are idle (Stage 6).
