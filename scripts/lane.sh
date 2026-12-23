@@ -199,18 +199,34 @@ _lane_alive() {
   return 1
 }
 
+# Process group of a runner that died (kill -9, OOM) but left claude or a dev server behind.
+# LANE_PID is agent-writable, so the group only counts when every member's cwd is in the lane.
+_lane_orphan_group() {
+  local dir="$1" pid cwds
+  pid="$(_lane_env "$dir" LANE_PID)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cwds="$(lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+  [[ -n "$cwds" ]] || return 1
+  awk -v d="$dir" '$0 != d && index($0, d "/") != 1 { bad = 1 } END { exit bad }' <<< "$cwds" || return 1
+  printf '%s\n' "$pid"
+}
+
 # The runner leads its own process group (_lane_bg_launch). Kill by group and by tree,
 # since a tool may start its own group: SIGTERM, wait 2 s, then SIGKILL with a fresh tree.
 _lane_bg_stop() {
-  local pid kids i=0
-  pid="$(_lane_bg_pid "$1")" || return 0
-  kids="$(_lane_tree "$pid")"
+  local pid kids="" p i=0
+  if pid="$(_lane_bg_pid "$1")"; then
+    kids="$(_lane_tree "$pid")"
+  else
+    pid="$(_lane_orphan_group "$1")" || return 0
+  fi
   # shellcheck disable=SC2086 # one PID per word
   kill -TERM -- "-$pid" "$pid" $kids 2>/dev/null
   # shellcheck disable=SC2086
   while (( i < 20 )) && _lane_alive "$pid" $kids; do sleep 0.1; i=$((i + 1)); done
+  # Fresh: the runner may be gone by now, so also walk from the first snapshot.
   # shellcheck disable=SC2046,SC2086
-  kill -KILL -- "-$pid" "$pid" $kids $(_lane_tree "$pid") 2>/dev/null
+  kill -KILL -- "-$pid" "$pid" $kids $(for p in "$pid" $kids; do _lane_tree "$p"; done) 2>/dev/null
   return 0
 }
 
@@ -218,8 +234,8 @@ _lane_bg_stop() {
 _lane_bg_state() {
   local dir="$1"
   _lane_bg_pid "$dir" > /dev/null && { echo running; return; }
-  # A finished run always leaves one of these; the runner and reply clear them before a run.
-  if [[ -e "$dir/.lane-signal-sent" || -e "$dir/.lane-signal" || -e "$dir/.lane-signal-undelivered" ]]; then
+  # The Stop hook writes one of these when a run ends; the agent's own .lane-signal proves nothing.
+  if [[ -e "$dir/.lane-signal-sent" || -e "$dir/.lane-signal-undelivered" ]]; then
     echo exited
   else
     echo dead
