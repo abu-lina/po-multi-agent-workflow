@@ -84,6 +84,15 @@ The foreman handles every mechanical step — from idea detection through auto-m
    scripts/lane start <issue> <slug>
    ```
    The script handles everything: worktree, branch, Rex pane, block registration, and brief delivery. There are no manual steps after this command.
+
+   **Background lane (no pane):** `scripts/lane start <issue> <slug> --background` runs `claude -p` headless instead of opening a pane. Pane mode stays the default; use background only when the PO asks for it. It runs with `--permission-mode default`, so the `.claude/settings.json` allowlist applies even when a user-level setting bypasses permissions; never `--dangerously-skip-permissions`. For a UI issue the script warns that the lane has no dev-server pane and no ui-taste gate.
+   - `scripts/lane status` shows `background` in the MODE column; `.env.lane` holds `LANE_SESSION_ID` and `LANE_PID`.
+   - `scripts/lane log <issue> [lines]` tails the lane's `.lane.log` (stream-json from `claude -p`).
+   - Signals arrive in this pane as for pane lanes. A run that exits nonzero or without a signal arrives as `blocked: lane process exited (see .lane.log)`; a tool call outside the allowlist as `blocked: tool denied, see .lane.log`.
+   - `scripts/lane reply <issue> "<answer>"` resumes the stopped lane with `claude -p --resume <id>`. It refuses while the process still runs and names the PID.
+   - Rerunning `scripts/lane start <issue> --background` kills the old process, clears stale signal files and relaunches.
+   - To take a lane over by hand, check `scripts/lane status` says it isn't running, then `cd` into the worktree and run `claude --resume <LANE_SESSION_ID>`.
+   - `scripts/lane done <issue>` stops the process before removing the worktree and branch.
 5. Stay as foreman. Never write code or edit source in this session.
 
 > **HARD GATE — immediate execution after PO approval:** When the PO approves a lane start, the ONLY permitted next action is `scripts/lane start <issue> <slug>`. Do not read source files, do not clean git state, do not check permissions, do not search for commands. Run the script. If it fails, report the error to the PO.
@@ -257,7 +266,7 @@ If any step fails, the error names it (`handover failed at step: ...`) and this 
 ## Parallel lanes
 
 **Rules:**
-- Maximum 3 active lanes at once.
+- Maximum 3 active lanes at once. `scripts/lane start` refuses a fourth new lane while three worktrees exist under `.worktrees/`, pane and background alike, and names them. Resuming an existing lane is allowed.
 - No two active lanes may share an `area:*` label. If lanes A and B both have `area:auth`, one must wait.
 - Merge order is first-green-merges-first. GitHub races determine order for independent lanes.
 - On each merge, immediately rebase all other active lanes onto `origin/main`.

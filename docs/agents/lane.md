@@ -109,6 +109,10 @@ Add `docs/ai/learnings/<issue>.md` to the PR. Include a short title, a one-sente
 
 To continue a lane later, run `lane <issue>` again from the main checkout. It focuses the existing Herdr workspace. Then re-run step 0; the issue comments, `git log`, and inline PR review comments are your state, nothing else. If a PR exists, check its inline review comments for blocking findings before continuing.
 
+## Background lanes
+
+The foreman can start you with `scripts/lane start <issue> <slug> --background`: `claude -p` with no Rex pane, output in `.lane.log`. Work the same way and always write `.lane-signal` before ending your turn; a run that ends without one reaches the foreman as `blocked: lane process exited (see .lane.log)`. Tools outside the `.claude/settings.json` allowlist are denied, not prompted, and reach the foreman as `blocked: tool denied, see .lane.log`; on a denial, write `blocked:` with what you needed. The foreman answers with `scripts/lane reply <issue> "<answer>"`, which resumes your session with `claude -p --resume <id>`, and reads your output with `scripts/lane log <issue>`. The owner can take over by hand with `claude --resume <LANE_SESSION_ID>` from the worktree.
+
 ## What you never do
 
 - Work outside your worktree, or touch another lane's branch.

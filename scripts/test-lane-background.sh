@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for #89: background lanes run `claude -p` without a Rex pane.
 # Run directly: bash scripts/test-lane-background.sh
+# shellcheck disable=SC2016 # bash -c bodies expand their own $1/$2
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LANE="$SCRIPTS/lane"
@@ -103,6 +104,8 @@ check "AC1: start --background saves a session id" "$(yes_if grep -qE '^[0-9A-Fa
 check "AC1: claude runs headless with that session id" \
   "$(yes_if bash -c 'grep -qx -- -p <<< "$1" && grep -qx -- --session-id <<< "$1" && grep -qxF -- "$2" <<< "$1"' _ "$(last_argv)" "$sid")"
 check "AC1: claude runs without --dangerously-skip-permissions" "$(yes_if not grep -q dangerously <<< "$(last_argv)")"
+# A user-level defaultMode of bypassPermissions would otherwise skip the project allowlist.
+check "AC1: claude runs with --permission-mode default" "$(yes_if grep -qxF -- default <<< "$(last_argv | grep -xA1 -- --permission-mode)")"
 check "AC1: scripts/lane status shows mode background" "$(yes_if grep -q $'\tbackground' <<< "$(row 101-alpha)")"
 
 # AC2: without the flag, the pane behaviour is unchanged
@@ -157,8 +160,11 @@ check "AC5: reply runs claude -p --resume <id> with the answer" \
 # AC6: reply refuses while the lane process still runs, naming lane and PID
 mock_reset
 echo 30 > "$mock/sleep"
+calls_before="$(cat "$mock/claude.calls")"
 lane reply 101 "first" > /dev/null
 pid="$(env_get 101-alpha LANE_PID)"
+# The runner starts claude asynchronously; wait for it so the count below is stable.
+i=0; while [[ "$(cat "$mock/claude.calls")" -eq "$calls_before" ]] && (( i < 50 )); do sleep 0.1; i=$((i + 1)); done
 calls_before="$(cat "$mock/claude.calls")"
 out="$(lane reply 101 "second")"; rc=$?
 check "AC6: reply to a running lane is refused" "$(yes_if [ "$rc" -ne 0 ])"
@@ -217,7 +223,7 @@ check "AC10: lane log shows only the tail" "$(yes_if not grep -qx 'line-1' <<< "
 # AC11: lane done stops the process and removes worktree and branch, no pane-close error
 mock_reset
 pid="$(env_get 101-alpha LANE_PID)"
-out="$(lane done 101)"; rc=$?
+out="$(lane 'done' 101)"; rc=$?
 check "AC11: lane done on a background lane exits 0" "$(yes_if [ "$rc" -eq 0 ])"
 check "AC11: lane done stops the lane process" "$(yes_if not running "$pid")"
 check "AC11: lane done removes the worktree" "$(yes_if [ ! -d "$(wt 101-alpha)" ])"
