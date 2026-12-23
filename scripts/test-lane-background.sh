@@ -20,8 +20,9 @@ cleanup() {
   local f pid
   for f in "$repo"/.worktrees/*/.env.lane; do
     pid="$(grep '^LANE_PID=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-)"
-    [[ "$pid" =~ ^[0-9]+$ ]] && { pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; }
+    [[ "$pid" =~ ^[0-9]+$ ]] && { pkill -P "$pid" 2>/dev/null; kill -9 -- "-$pid" "$pid" 2>/dev/null; }
   done
+  for f in "$mock"/stubborn.pid "$mock"/listen.pid; do [[ -s "$f" ]] && kill -9 "$(cat "$f")" 2>/dev/null; done
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -52,6 +53,7 @@ cat > "$bin/gh" <<'STUB'
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$1 $2" in
   "issue view")
+    [[ -f "$MOCK_DIR/ghsleep" ]] && sleep 1
     f="$MOCK_DIR/labels-$3.json"; [[ -f "$f" ]] || f="$MOCK_DIR/labels-default.json"
     prev=""; q="."
     for a in "$@"; do [[ "$prev" == --jq ]] && q="$a"; prev="$a"; done
@@ -68,6 +70,10 @@ cat <<'STUB'
 n=$(( $(cat "$MOCK_DIR/claude.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_DIR/claude.calls"
 printf '%s\n' "$@" > "$MOCK_DIR/claude.argv.$n"
 echo '{"type":"system","subtype":"init"}'
+[[ -f "$MOCK_DIR/readstdin" ]] && cat > "$MOCK_DIR/stdin.$n"
+# A descendant that ignores SIGTERM, and one holding the lane's dev-server port.
+if [[ -f "$MOCK_DIR/stubborn" ]]; then bash -c 'trap "" TERM; while :; do sleep 1; done' & echo $! > "$MOCK_DIR/stubborn.pid"; fi
+if [[ -f "$MOCK_DIR/listen" ]]; then nc -l "$(grep -m1 '^PORT=' .env.lane | cut -d= -f2)" > /dev/null 2>&1 & echo $! > "$MOCK_DIR/listen.pid"; fi
 # Background sleep: a grandchild of the runner, like a dev server claude starts.
 if [[ -f "$MOCK_DIR/sleep" ]]; then sleep "$(cat "$MOCK_DIR/sleep")" & echo $! > "$MOCK_DIR/sleep.pid"; wait; fi
 denials='[]'
@@ -78,7 +84,18 @@ bash "$HOOK" < /dev/null
 exit "$(cat "$MOCK_DIR/rc" 2>/dev/null || echo 0)"
 STUB
 } > "$bin/claude"
-chmod +x "$bin/rex" "$bin/gh" "$bin/claude"
+# sed fails only for the LANE_PID update when $MOCK_DIR/sedfail exists; uuidgen fails with uuidfail.
+cat > "$bin/sed" <<'STUB'
+#!/usr/bin/env bash
+if [[ -f "$MOCK_DIR/sedfail" ]]; then for a in "$@"; do [[ "$a" == '/^LANE_PID=/d' ]] && exit 1; done; fi
+exec /usr/bin/sed "$@"
+STUB
+cat > "$bin/uuidgen" <<'STUB'
+#!/usr/bin/env bash
+[[ -f "$MOCK_DIR/uuidfail" ]] && exit 1
+exec /usr/bin/uuidgen "$@"
+STUB
+chmod +x "$bin/rex" "$bin/gh" "$bin/claude" "$bin/sed" "$bin/uuidgen"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:infra"}]}' > "$mock/labels-default.json"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:ui"}]}' > "$mock/labels-103.json"
 
@@ -91,9 +108,16 @@ wait_bg() { local pid i=0; pid="$(env_get "$1" LANE_PID)"; while running "$pid" 
 last_argv() { cat "$mock/claude.argv.$(cat "$mock/claude.calls")"; }
 sent() { grep -qxF -- "send -s ${2:-ses1} -b ${3:-blk1} $1" "$REX_LOG"; }
 splits() { grep -c '^split ' "$REX_LOG"; }
-mock_reset() { rm -f "$mock/sleep" "$mock/sleep.pid" "$mock/signal" "$mock/denied" "$mock/rc" "$mock/rexfail"; : > "$REX_LOG"; }
-# Wait (5 s max) for the stub's sleep to start, then print its PID.
-sleep_pid() { local i=0; while [[ ! -s "$mock/sleep.pid" ]] && (( i < 50 )); do sleep 0.1; i=$((i + 1)); done; cat "$mock/sleep.pid"; }
+mock_reset() {
+  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,stubborn,stubborn.pid,listen,listen.pid}
+  : > "$REX_LOG"
+}
+# Wait (5 s max) for a PID file the stub writes, then print the PID.
+pid_file() { local i=0; while [[ ! -s "$mock/$1" ]] && (( i < 50 )); do sleep 0.1; i=$((i + 1)); done; cat "$mock/$1"; }
+sleep_pid() { pid_file sleep.pid; }
+# True once the PID is gone (3 s max), so a just-killed process isn't caught as a zombie.
+gone() { local i=0; while running "$1" && (( i < 30 )); do sleep 0.1; i=$((i + 1)); done; ! running "$1"; }
+runner_alive() { pgrep -f "_lane_bg_run .*$(wt "$1") " > /dev/null; }
 row() { lane status | grep -F "$(wt "$1")"$'\t'; }
 
 # AC1: --background starts with no pane, a log, a saved session id and mode in status
@@ -134,13 +158,13 @@ out="$(lane start 101 --background)"
 wait_bg 101-alpha
 check "AC3: non-UI background lane gets no UI warning" "$(yes_if not grep -qi 'ui-taste' <<< "$out")"
 
-# AC4: a fourth lane is refused while three worktrees exist; resume still works
+# AC4: with LANE_MAX=3, a fourth lane is refused while three worktrees exist; resume still works
 mock_reset
-out="$(lane start 104 delta)"; rc=$?
+out="$(LANE_MAX=3 lane start 104 delta)"; rc=$?
 check "AC4: fourth pane lane is refused" "$(yes_if bash -c '[[ $1 -ne 0 && ! -d "$2" ]]' _ "$rc" "$(wt 104-delta)")"
 check "AC4: refusal names the three open lanes" \
   "$(yes_if bash -c 'grep -q 101-alpha <<< "$1" && grep -q 102-beta <<< "$1" && grep -q 103-gamma <<< "$1"' _ "$out")"
-out="$(lane start 104 delta --background)"; rc=$?
+out="$(LANE_MAX=3 lane start 104 delta --background)"; rc=$?
 check "AC4: fourth background lane is refused" "$(yes_if bash -c '[[ $1 -ne 0 && ! -d "$2" ]]' _ "$rc" "$(wt 104-delta)")"
 check "AC4: no pane opened for a refused lane" "$(yes_if [ "$(splits)" -eq 0 ])"
 out="$(lane start 101 --background)"; rc=$?
@@ -238,7 +262,7 @@ check "AC11: lane done prints no error" "$(yes_if not grep -qiE 'error|could not
 # Review follow-ups on a fresh lane. A stray non-lane dir doesn't count toward the cap.
 mock_reset
 mkdir -p "$repo/.worktrees/notes"
-out="$(lane start 104 delta claude sonnet --background)"; rc=$?
+out="$(LANE_MAX=3 lane start 104 delta claude sonnet --background)"; rc=$?
 wait_bg 104-delta
 check "AC4: a non-lane dir under .worktrees/ doesn't count toward the cap" "$(yes_if [ "$rc" -eq 0 ])"
 lane reply 104 "go on" > /dev/null
@@ -281,6 +305,157 @@ rm -f "$(wt 104-delta)/.lane.log"; ln -s "$T/victim" "$(wt 104-delta)/.lane.log"
 lane reply 104 "again" > /dev/null
 wait_bg 104-delta
 check "AC5: the runner never appends through a symlinked .lane.log" "$(yes_if [ "$(cat "$T/victim")" == orig ])"
+
+# AC13: the runner's stdin is /dev/null; a failed LANE_PID write kills the runner and fails start
+mock_reset
+touch "$mock/readstdin"
+echo leaked-stdin | lane start 104 --background > /dev/null
+wait_bg 104-delta
+check "AC13: start --background gives the runner stdin from /dev/null" \
+  "$(yes_if bash -c '[[ -f "$1" && ! -s "$1" ]]' _ "$mock/stdin.$(cat "$mock/claude.calls")")"
+echo leaked-stdin | lane reply 104 "stdin check" > /dev/null
+wait_bg 104-delta
+check "AC13: reply gives the runner stdin from /dev/null" \
+  "$(yes_if bash -c '[[ -f "$1" && ! -s "$1" ]]' _ "$mock/stdin.$(cat "$mock/claude.calls")")"
+mock_reset
+echo 30 > "$mock/sleep"; touch "$mock/sedfail"
+out="$(lane start 104 --background)"; rc=$?
+check "AC13: start fails with an error when LANE_PID can't be recorded" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q LANE_PID <<< "$2"' _ "$rc" "$out")"
+spid="$(sleep_pid)"
+check "AC13: the runner whose LANE_PID wasn't recorded is killed" \
+  "$(yes_if bash -c '! pgrep -f "_lane_bg_run .*$1 " > /dev/null' _ "$(wt 104-delta)")"
+check "AC13: that runner's claude and its children are killed too" "$(yes_if gone "$spid")"
+pkill -f "_lane_bg_run .*$(wt 104-delta) " 2>/dev/null; kill "$spid" 2>/dev/null  # red-phase leftovers
+
+# AC14: done and restart SIGTERM, then SIGKILL the runner and every descendant
+mock_reset
+echo 30 > "$mock/sleep"; touch "$mock/stubborn"
+lane start 104 --background > /dev/null
+old_pid="$(env_get 104-delta LANE_PID)"; spid="$(pid_file stubborn.pid)"; rm -f "$mock/stubborn.pid"
+lane start 104 --background > /dev/null
+check "AC14: restart SIGKILLs a lane process that ignores SIGTERM" "$(yes_if gone "$spid")"
+check "AC14: restart leaves no process of the old runner's group" "$(yes_if not pgrep -g "$old_pid")"
+kill -9 "$spid" 2>/dev/null; spid="$(pid_file stubborn.pid)"
+check "AC14: the restarted lane has a SIGTERM-ignoring process" "$(yes_if running "$spid")"
+lane 'done' 104 --force > /dev/null 2>&1
+check "AC14: done SIGKILLs a lane process that ignores SIGTERM" "$(yes_if gone "$spid")"
+kill -9 "$spid" 2>/dev/null
+mock_reset
+lane start 104 delta --background > /dev/null; wait_bg 104-delta  # recreate after done
+
+# AC15: two concurrent replies: one resumes, the other is refused
+mock_reset
+echo 30 > "$mock/sleep"; touch "$mock/ghsleep"
+# An invalid LANE_MODEL makes reply look up the issue type, which the stub slows down.
+sed -i '' 's/^LANE_MODEL=.*/LANE_MODEL=bad model/' "$(wt 104-delta)/.env.lane"
+calls_before="$(cat "$mock/claude.calls")"
+(lane reply 104 one > /dev/null; echo $? > "$T/rc1") & (lane reply 104 two > /dev/null; echo $? > "$T/rc2") & wait
+sleep 1
+check "AC15: of two concurrent replies exactly one resumes" \
+  "$(yes_if bash -c '[[ $(( ($1 == 0) + ($2 == 0) )) -eq 1 ]]' _ "$(cat "$T/rc1")" "$(cat "$T/rc2")")"
+check "AC15: concurrent replies start one claude" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq $((calls_before + 1)) ])"
+mock_reset
+lane start 104 --background > /dev/null; wait_bg 104-delta  # stop the sleeping runners
+
+# AC16: reply refreshes the Rex coordinates first
+mock_reset
+echo "blocked: need input" > "$mock/signal"
+REX_SESSION=ses3 REX_BLOCK=blk3 lane reply 104 "refresh" > /dev/null
+wait_bg 104-delta
+check "AC16: the resumed lane's signal reaches the current foreman pane" "$(yes_if sent 'Lane #104: blocked: need input' ses3 blk3)"
+check "AC16: reply leaves one current REX_SESSION_ID and FOREMAN_BLOCK" \
+  "$(yes_if bash -c '[[ $(grep -c "^REX_SESSION_ID=" "$1") -eq 1 && $(grep -c "^FOREMAN_BLOCK=" "$1") -eq 1 ]] && grep -qx REX_SESSION_ID=ses3 "$1" && grep -qx FOREMAN_BLOCK=blk3 "$1"' _ "$(wt 104-delta)/.env.lane")"
+
+# AC17: status shows a live runner as running and a killed one as dead
+mock_reset
+echo 30 > "$mock/sleep"
+lane start 104 --background > /dev/null
+spid="$(sleep_pid)"; pid="$(env_get 104-delta LANE_PID)"
+check "AC17: status shows a live background runner as running" "$(yes_if grep -qw running <<< "$(row 104-delta)")"
+kill -9 "$pid"; gone "$pid"
+check "AC17: status shows a killed background runner as dead" "$(yes_if grep -qw dead <<< "$(row 104-delta)")"
+kill "$spid" 2>/dev/null; sleep 0.3
+
+# AC18: no blocked: after a delivered handoff; one message for a lane with no signal
+mock_reset
+echo "handoff: PR #7 ready for review" > "$mock/signal"; echo 3 > "$mock/rc"
+lane start 104 --background > /dev/null; wait_bg 104-delta
+check "AC18: a nonzero exit after a delivered handoff sends no blocked:" "$(yes_if not grep -q 'blocked:' "$REX_LOG")"
+mock_reset
+lane start 104 --background > /dev/null; wait_bg 104-delta
+check "AC18: a lane that ends with no signal sends one message" "$(yes_if [ "$(grep -c '^send -s ses1 -b blk1 ' "$REX_LOG")" -eq 1 ])"
+
+# AC19: lane log reads a regular file only, caps lines and total, strips C0 and C1 controls
+mock_reset
+log="$(wt 104-delta)/.lane.log"
+echo SECRET > "$T/secret"; rm -f "$log"; ln -s "$T/secret" "$log"
+out="$(lane log 104)"; rc=$?
+check "AC19: lane log refuses a symlinked .lane.log" "$(yes_if bash -c '[[ $1 -ne 0 ]] && ! grep -q SECRET <<< "$2"' _ "$rc" "$out")"
+rm -f "$log"; mkfifo "$log"
+out="$(lane log 104)"; rc=$?
+check "AC19: lane log refuses a FIFO .lane.log" "$(yes_if [ "$rc" -ne 0 ])"
+rm -f "$log"
+head -c 5000 /dev/zero | tr '\0' a > "$log"; echo >> "$log"
+out="$(lane log 104)"
+check "AC19: lane log caps each line" "$(yes_if bash -c '(( ${#1} > 0 && ${#1} < 5000 ))' _ "$out")"
+for i in $(seq 1 1000); do printf '%0300d\n' "$i"; done > "$log"
+check "AC19: lane log caps the total output" "$(yes_if [ "$(lane log 104 1000 | wc -c)" -lt 100000 ])"
+printf 'a\302\233b\302\205c\n' > "$log"
+out="$(lane log 104)"
+check "AC19: lane log strips C1 control characters" \
+  "$(yes_if bash -c 'grep -q a <<< "$1" && ! LC_ALL=C grep -q $'"'"'\302[\200-\237]'"'"' <<< "$1"' _ "$out")"
+
+# AC21: a failed uuidgen stops start; a model starting with - is refused
+mock_reset
+touch "$mock/uuidfail"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane start 104 --background)"; rc=$?
+sleep 0.3
+check "AC21: start --background stops with an error when uuidgen fails" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi uuid <<< "$2"' _ "$rc" "$out")"
+check "AC21: no claude runs after uuidgen fails" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+rm -f "$mock/uuidfail"
+out="$(lane start 104 delta claude -evil --background)"; rc=$?
+sleep 0.3
+check "AC21: a model name starting with - is refused" "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi model <<< "$2"' _ "$rc" "$out")"
+check "AC21: no claude runs with a refused model" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+
+# AC22: area:map, area:dashboard and area:admin are UI lanes
+for area in map dashboard admin; do
+  mock_reset
+  echo "{\"labels\":[{\"name\":\"type:feature\"},{\"name\":\"area:$area\"}]}" > "$mock/labels-104.json"
+  out="$(lane start 104 --background)"; wait_bg 104-delta
+  check "AC22: area:$area gets the UI warning" "$(yes_if grep -qi 'no ui-taste gate' <<< "$out")"
+done
+rm -f "$mock/labels-104.json"
+
+# AC20: done on a running lane holding its dev-server port stops the runner, then doesn't refuse
+mock_reset
+echo 30 > "$mock/sleep"; touch "$mock/listen"
+lane start 104 --background > /dev/null
+lpid="$(pid_file listen.pid)"
+i=0; until lsof -nP -iTCP:"$(env_get 104-delta PORT)" -sTCP:LISTEN > /dev/null 2>&1 || (( i >= 50 )); do sleep 0.1; i=$((i + 1)); done
+out="$(lane 'done' 104)"; rc=$?
+check "AC20: done on a running lane that holds its port exits 0" "$(yes_if bash -c '[[ $1 -eq 0 ]] && ! grep -q "still listens" <<< "$2"' _ "$rc" "$out")"
+check "AC20: done stops the process holding the port" "$(yes_if gone "$lpid")"
+kill -9 "$lpid" 2>/dev/null; lane 'done' 104 --force > /dev/null 2>&1
+
+# AC4: the default limit is 5 lanes
+mock_reset
+mkdir -p "$repo/.worktrees/201-fake" "$repo/.worktrees/202-fake" "$repo/.worktrees/203-fake"
+out="$(lane start 105 eps --background)"
+check "AC4: with 4 lanes open, the default limit doesn't refuse" "$(yes_if not grep -q refusing <<< "$out")"
+mkdir -p "$repo/.worktrees/204-fake"
+out="$(lane start 105 eps --background)"; rc=$?
+check "AC4: with 5 lanes open, the default limit refuses and names them" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q refusing <<< "$2" && grep -q 204-fake <<< "$2"' _ "$rc" "$out")"
+rmdir "$repo"/.worktrees/20[1-4]-fake
+
+# AC23: foreman.md states the limit of 5 and the LANE_MAX override
+f="$SCRIPTS/../docs/agents/foreman.md"
+check "AC23: foreman.md says the lane limit is 5" "$(yes_if grep -q 'Maximum 5 active lanes' "$f")"
+check "AC23: foreman.md says LANE_MAX overrides the limit" "$(yes_if grep -q 'LANE_MAX' "$f")"
 
 # AC12: docs cover the flag, reply, log and claude --resume <id>
 for doc in lane.md foreman.md; do
