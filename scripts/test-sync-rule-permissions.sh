@@ -41,5 +41,18 @@ for c in \
   "git -C .worktrees/93-sync-rule push origin main"; do
   if allowed "$c"; then fail "AC8: denied: $c"; else pass "AC8: denied: $c"; fi
 done
+for c in \
+  "git push origin +chore/93-sync-rule" \
+  "git push origin +HEAD:chore/93-sync-rule" \
+  "git push --mirror origin" \
+  "git push origin --delete chore/93-sync-rule" \
+  "git push origin -d chore/93-sync-rule" \
+  "git push origin HEAD:refs/heads/main" \
+  "git -C .worktrees/93-sync-rule push origin +chore/93-sync-rule" \
+  "git -C .worktrees/93-sync-rule push --mirror origin" \
+  "git -C .worktrees/93-sync-rule push origin --delete chore/93-sync-rule" \
+  "git -C .worktrees/93-sync-rule push origin HEAD:refs/heads/main"; do
+  if allowed "$c"; then fail "AC12: denied: $c"; else pass "AC12: denied: $c"; fi
+done
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

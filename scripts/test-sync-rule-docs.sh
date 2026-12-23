@@ -26,10 +26,25 @@ check "AC3: pr-loop.md states the same rule" "$(f docs/agents/pr-loop.md | grep 
 check "AC3: lane.md states the same rule" "$(f docs/agents/lane.md | grep -qiE 'only when the foreman asks' && echo 1 || echo 0)"
 check "AC3: no update-branch left in pr-loop.md or lane.md" "$(! grep -qF 'update-branch' "$ROOT/docs/agents/pr-loop.md" "$ROOT/docs/agents/lane.md" && echo 1 || echo 0)"
 # AC4: every rebase hit carries the same rule (foreman-only, or lane only when asked, or conflict flow commands)
-bad="$(hits | grep -viE 'foreman|only when|--abort|origin/main|force-with-lease|re-verif|conflict' || true)"
+rule_violations() { grep -viE 'foreman|only when|--abort|force-with-lease|re-verif|conflict' || true; }
+bad="$(hits | rule_violations)"
 check "AC4: every rebase hit states the rule (bad: ${bad:-none})" "$([[ -z "$bad" ]] && echo 1 || echo 0)"
 check "AC4: no hit says lanes never rebase or never rebase unless the owner asks" "$(! hits | grep -qiE 'lanes never rebase|never rebase|unless asked' && echo 1 || echo 0)"
+# AC13: a line that gives lanes free rein must trip the AC4 check
+check "AC13: 'lanes may rebase freely onto origin/main' is flagged by the AC4 check" "$([[ -n "$(echo 'Lanes may rebase freely onto origin/main.' | rule_violations)" ]] && echo 1 || echo 0)"
 # AC5
 check "AC5: foreman.md lane limit is 5, no 3-lane limit anywhere in docs/agents" "$(f docs/agents/foreman.md | grep -qE 'Maximum 5 active lanes' && ! grep -rqE '3-lane|Maximum 3' "$ROOT/docs/agents/" && echo 1 || echo 0)"
+# AC9
+rule() { grep -E "^$1\\. " "$ROOT/AGENTS.md"; }
+check "AC9: AGENTS.md rule 1 names the foreman's idle-lane rebase as the exception" "$(rule 1 | grep -qiE 'except.*foreman.*idle' && echo 1 || echo 0)"
+check "AC9: AGENTS.md rule 5 has no owner-asks trigger for a rebase" "$(! rule 5 | grep -qiE 'owner asks' && rule 5 | grep -qE 'only the foreman' && echo 1 || echo 0)"
+check "AC9: no rebase hit in docs/agents names the owner as a trigger" "$(! hits | grep -iE 'owner (asks|says|tells)' | grep -qv '^$' && echo 1 || echo 0)"
+# AC10
+check "AC10: Stage 6 checks clean git status, fresh .lane-signal and rebase in progress" "$(stage6 | grep -qF 'git status' && stage6 | grep -qF '.lane-signal' && stage6 | grep -qiE 'rebase in progress' && echo 1 || echo 0)"
+check "AC10: Stage 6 skips and briefs the lane when a check fails" "$(stage6 | grep -qiE 'skip' && echo 1 || echo 0)"
+check "AC10: Stage 6 push line is 'git push --force-with-lease origin <branch>'" "$(stage6 | grep -qF 'push --force-with-lease origin <' && echo 1 || echo 0)"
+check "AC10: foreman.md lines 13 and 164 both say idle lanes" "$(f docs/agents/foreman.md | sed -n '13p;164p' | grep -ciE 'idle' | grep -qx 2 && echo 1 || echo 0)"
+# AC11
+check "AC11: lane limit is 5 and names the LANE_MAX override arriving in #89" "$(f docs/agents/foreman.md | grep -qE 'Maximum 5 active lanes.*LANE_MAX.*#89' && echo 1 || echo 0)"
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
