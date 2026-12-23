@@ -74,7 +74,7 @@ git push -u origin "$(git branch --show-current)"
 gh pr create --draft --title "<type>: <summary>" --body "Closes #<issue>."
 ```
 
-Push only your own branch. Never merge, never push to `main`, never rebase or `git pull --rebase` unless the foreman or the owner asks.
+Push only your own branch. Never merge, never push to `main`. Rebase (`git rebase origin/main`, then `git push --force-with-lease`) only when the foreman asks; never `--force`, never `git pull --rebase`.
 
 ## 6. Self-review
 
