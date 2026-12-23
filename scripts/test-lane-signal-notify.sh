@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for the lane Stop hook (#63): real signals always delivered, one fallback per lane.
+# Tests for the lane Stop hook (#63): real signals always delivered. #88 replaced the
+# one-fallback-per-lane rule with a blocked: message every turn (scripts/test-lane-signal-delivery.sh).
 # Run directly: bash scripts/test-lane-signal-notify.sh
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,18 +40,13 @@ stop() { (cd "$lane" && PATH="$stub:$PATH" bash "$HOOK" < /dev/null); }
 sends() { grep -c '^send -s ses1 -b blk1 ' "$REX_LOG"; }
 sent_text() { grep -qF -- "send -s ses1 -b blk1 $1" "$REX_LOG"; }
 
-# AC1: turn ends with no signal -> one fallback with the new wording, marker created
+# AC1: turn ends with no signal -> no signal yet message, no agent-written text
 new_lane ac1
 stop
-check "AC1: no signal -> one fallback sent" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
-check "AC1: no signal -> new fallback wording" "$(sent_text 'Lane #63: turn ended, no signal yet (may be waiting on reviewers), branch: fix/63-slug, last commit: last thing' && echo 1 || echo 0)"
-check "AC1: no signal -> .lane-signal-fallback created" "$([[ -f "$lane/.lane-signal-fallback" ]] && echo 1 || echo 0)"
+check "AC1: no signal -> one message sent" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
+check "AC1: no signal -> no signal yet wording without branch or last commit" "$(grep -qxF 'send -s ses1 -b blk1 Lane #63: no signal yet (may be waiting on reviewers)' "$REX_LOG" && echo 1 || echo 0)"
 
-# AC2: second turn ends with no signal -> no second fallback
-stop
-check "AC2: second no-signal turn -> no second fallback" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
-
-# AC3: fallback sent, then handoff written -> handoff delivered
+# AC3: no-signal message sent, then handoff written -> handoff delivered
 echo "handoff: PR #99 ready for review" > "$lane/.lane-signal"
 stop
 check "AC3: handoff after fallback -> delivered" "$(sent_text 'Lane #63: handoff: PR #99 ready for review' && echo 1 || echo 0)"
@@ -64,20 +60,13 @@ stop
 check "AC4: blocked delivered" "$(sent_text 'Lane #63: blocked: need a secret' && echo 1 || echo 0)"
 check "AC4: later handoff delivered" "$(sent_text 'Lane #63: handoff: PR #99 ready for review' && echo 1 || echo 0)"
 
-# AC5: Stop runs again after a delivered signal -> nothing sent, no fallback
+# AC5: Stop runs again after a delivered signal -> the signal is not redelivered
 new_lane ac5
 echo "handoff: PR #99 ready for review" > "$lane/.lane-signal"
 stop
 : > "$REX_LOG"
 stop
-check "AC5: Stop after delivered signal -> nothing sent" "$([[ ! -s "$REX_LOG" ]] && echo 1 || echo 0)"
-check "AC5: Stop after delivered signal -> no fallback marker" "$([[ ! -f "$lane/.lane-signal-fallback" ]] && echo 1 || echo 0)"
-
-# AC6: signal outside the vocabulary -> nothing sent
-new_lane ac6
-echo "done: all good" > "$lane/.lane-signal"
-stop
-check "AC6: off-vocabulary signal -> nothing sent" "$([[ ! -s "$REX_LOG" ]] && echo 1 || echo 0)"
+check "AC5: Stop after delivered signal -> handoff not redelivered" "$(! grep -q 'handoff:' "$REX_LOG" && echo 1 || echo 0)"
 
 # Security (#63 review): a 5000-char signal reaches the foreman pane capped at 200 chars
 new_lane cap
@@ -106,7 +95,6 @@ stop
 rm -f "$stub/mv"
 check "AC9: mv fails -> .lane-signal removed" "$([[ ! -f "$lane/.lane-signal" ]] && echo 1 || echo 0)"
 check "AC9: mv fails -> no redelivery on next Stop" "$([[ $(grep -c 'handoff: PR #99' "$REX_LOG") -eq 1 ]] && echo 1 || echo 0)"
-check "AC9: mv fails -> no fallback after the real signal" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
 
 # AC8: rerunning lane <issue> on an existing lane removes .lane-signal-fallback
 repo="$tmp/ac8"
@@ -115,11 +103,12 @@ git -C "$repo" commit -q --allow-empty -m init
 git -C "$repo" worktree add -q "$repo/.worktrees/63-slug" -b fix/63-slug
 wt="$repo/.worktrees/63-slug"
 printf 'ISSUE=63\n' > "$wt/.env.lane"
-touch "$wt/.lane-signal" "$wt/.lane-signal-sent" "$wt/.lane-signal-fallback"
+touch "$wt/.lane-signal" "$wt/.lane-signal-sent" "$wt/.lane-signal-fallback" "$wt/.lane-signal-undelivered"
 (cd "$repo" && PATH="$stub:$PATH" REX_SESSION=session:test REX_BLOCK=block:foreman \
   bash -c 'source "$1"; sleep() { :; }; lane 63 "" claude sonnet' _ "$LANE_SH" > /dev/null 2>&1)
 check "AC8: lane rerun -> .lane-signal-fallback removed" "$([[ ! -f "$wt/.lane-signal-fallback" ]] && echo 1 || echo 0)"
 check "AC8: lane rerun -> .lane-signal and .lane-signal-sent removed" "$([[ ! -f "$wt/.lane-signal" && ! -f "$wt/.lane-signal-sent" ]] && echo 1 || echo 0)"
+check "AC8 (#88): lane rerun -> stale .lane-signal-undelivered removed" "$([[ ! -f "$wt/.lane-signal-undelivered" ]] && echo 1 || echo 0)"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

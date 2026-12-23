@@ -102,7 +102,7 @@ The lane runs independently:
 1. Reads Lane Brief + plan → starts TDD cycle (Red → Green → Refactor → Verify).
 2. `self-improving-agent` runs automatically, capturing errors and learnings to `.learnings/LEARNINGS.md` and `ERRORS.md`.
 3. If a stop condition is hit (schema change needed, missing AC, test outside diff): lane stops and fires a block signal.
-4. When a lane hits a stop condition or completes handoff, the Stop hook delivers the signal automatically to this foreman pane. On block: read the reason, escalate to PO, relay resolution back to lane.
+4. When a lane hits a stop condition or completes handoff, the Stop hook delivers the signal automatically to this foreman pane. Every lane turn reports: a turn with no signal arrives as `no signal yet (may be waiting on reviewers)`, which is not a block; an off-vocabulary signal arrives as `blocked: lane stopped without a valid signal`. On block: read the reason, escalate to PO, relay resolution back to lane. If a lane looks quiet, run `scripts/lane status`; `UNDELIVERED` in the SIGNAL column means the hook couldn't reach this pane (bad `.env.lane` or a failed `rex send`), and `.lane-signal-undelivered` in that worktree says why.
 5. When complete: lane runs `superpowers:finishing-a-development-branch` + `superpowers:verification-before-completion` (type-check, lint, vitest, build).
 6. Lane fires `handoff` skill → structured signal to foreman.
 

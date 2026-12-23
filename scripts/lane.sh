@@ -4,7 +4,7 @@
 #
 #   lane <issue> [slug] [claude] [model]      lanes are Claude-only; Copilot is an advisor (scripts/advisor)
 #   lane_done <issue> [--force]           remove a merged lane
-#   lane_status                           one line per lane: branch + PR state + CI
+#   lane_status                           one line per lane: branch + PR state + CI + SIGNAL
 #
 # Sourced by zsh, this file defines only thin wrappers that run scripts/lane,
 # so all logic runs under bash. scripts/lane sources it under bash for the
@@ -298,8 +298,8 @@ lane() {
       if [[ -n "$old_block" && "$old_block" =~ ^[a-zA-Z0-9_:-]+$ ]]; then
         rex block close "$old_block" -s "${old_session:-$REX_SESSION}" 2>/dev/null || true
       fi
-      # Clear stale signal state from the previous session.
-      rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback"
+      # Clear stale signal state from the previous session (.lane-signal-fallback: pre-#88 worktrees).
+      rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
       sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$dir/.env.lane"
       printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$dir/.env.lane"
@@ -444,10 +444,10 @@ lane_done() {
 }
 
 lane_status() {
-  local root worktrees worktree branch pr_info pr_state ci_status
+  local root worktrees worktree branch pr_info pr_state ci_status signal
   root="$(_lane_root)" || { echo "not inside a git repo" >&2; return 1; }
 
-  printf 'WORKTREE\tBRANCH\tPR\tCI\n'
+  printf 'WORKTREE\tBRANCH\tPR\tCI\tSIGNAL\n'
   worktrees="$(git worktree list --porcelain 2>/dev/null)" || return 1
 
   worktree="" branch=""
@@ -462,8 +462,11 @@ lane_status() {
         ;;
       "")
         if [[ "$worktree" == */.worktrees/* ]]; then
+          # Written by scripts/hooks/lane-signal-notify.sh when the foreman pane wasn't reached.
+          signal="-"
+          [[ -f "$worktree/.lane-signal-undelivered" ]] && signal="UNDELIVERED"
           if [[ -z "$branch" ]]; then
-            printf '%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-" "$signal"
           else
             pr_info="$(_lane_gh pr view "$branch" --json state,statusCheckRollup 2>/dev/null)"
             if [[ -n "$pr_info" ]]; then
@@ -478,7 +481,7 @@ lane_status() {
               pr_state="none"
               ci_status="-"
             fi
-            printf '%s\t%s\t%s\t%s\n' "$worktree" "$branch" "$pr_state" "$ci_status"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$worktree" "$branch" "$pr_state" "$ci_status" "$signal"
           fi
         fi
         worktree="" branch=""

@@ -78,7 +78,7 @@ check "no-op in main checkout: rex not called" "$([ -z "$rex_calls" ] && echo 1 
 check "no-op in main checkout: .lane-signal preserved" "$([ -f "$d4/.lane-signal" ] && echo 1 || echo 0)"
 rm -rf "$d4"
 
-# Test 5: .lane-signal consumed when rex send fails (no redelivery loop)
+# Test 5: rex send fails -> .lane-signal kept for the next turn, lane marked undelivered (#88)
 cat > "$tmpbin/rex" <<ENDREX
 #!/usr/bin/env bash
 exit 1
@@ -89,7 +89,8 @@ printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d5/.worktrees/4
 printf 'handoff: done' > "$d5/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d5/.worktrees/42-slug" bash "$HOOK" <<< ""
-check ".lane-signal consumed even when rex send fails" "$([ ! -f "$d5/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal kept when rex send fails" "$([ -f "$d5/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal-undelivered written when rex send fails" "$([ -f "$d5/.worktrees/42-slug/.lane-signal-undelivered" ] && echo 1 || echo 0)"
 check "Enter not pressed when rex send fails" "$([ ! -f "$rex_log" ] && echo 1 || echo 0)"
 rm -rf "$d5"
 # Restore passing rex for any further tests
@@ -99,7 +100,7 @@ printf '%s\n' "\$*" >> "$rex_log"
 ENDREX
 chmod +x "$tmpbin/rex"
 
-# Test 7: send succeeds, send-key fails → signal still deleted
+# Test 7: send succeeds, send-key fails -> signal consumed (no second copy), lane marked undelivered (#88)
 cat > "$tmpbin/rex" <<ENDREX
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "send-key" ]]; then exit 1; fi
@@ -111,7 +112,8 @@ printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d7/.worktrees/4
 printf 'handoff: done' > "$d7/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d7/.worktrees/42-slug" bash "$HOOK" <<< ""
-check ".lane-signal deleted when send-key fails" "$([ ! -f "$d7/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal consumed when send-key fails" "$([ ! -f "$d7/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check ".lane-signal-undelivered written when send-key fails" "$([ -f "$d7/.worktrees/42-slug/.lane-signal-undelivered" ] && echo 1 || echo 0)"
 rm -rf "$d7"
 # Restore passing rex for any further tests
 cat > "$tmpbin/rex" <<ENDREX
@@ -132,24 +134,24 @@ rm -rf "$d6"
 # ------------------------------------------------------------------
 # New tests for #16: vocabulary validation and fallback signal
 
-# Test 8: reject path — invalid vocabulary, no rex send, file preserved
+# Test 8: invalid vocabulary -> blocked message instead of the text (#88)
 d8="$(mktemp -d)"; mkdir -p "$d8/.worktrees/42-slug"
 printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d8/.worktrees/42-slug/.env.lane"
 printf 'oops: some unexpected text' > "$d8/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d8/.worktrees/42-slug" bash "$HOOK" <<< ""
-check "reject invalid vocabulary: rex not called" "$([ ! -f "$rex_log" ] && echo 1 || echo 0)"
-check "reject invalid vocabulary: .lane-signal preserved" "$([ -f "$d8/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check "invalid vocabulary: blocked message sent" "$(grep -q 'Lane #42: blocked: lane stopped without a valid signal' "$rex_log" 2>/dev/null && echo 1 || echo 0)"
+check "invalid vocabulary: text not typed into the pane" "$(! grep -q 'oops' "$rex_log" 2>/dev/null && echo 1 || echo 0)"
 rm -rf "$d8"
 
-# Test 9: reject path — injection attempt with backticks, no rex send, file preserved
+# Test 9: injection attempt -> blocked message, the payload never reaches rex (#88)
 d9="$(mktemp -d)"; mkdir -p "$d9/.worktrees/42-slug"
 printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d9/.worktrees/42-slug/.env.lane"
 printf '$(rm -rf /)' > "$d9/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d9/.worktrees/42-slug" bash "$HOOK" <<< ""
-check "reject injection attempt: rex not called" "$([ ! -f "$rex_log" ] && echo 1 || echo 0)"
-check "reject injection attempt: .lane-signal preserved" "$([ -f "$d9/.worktrees/42-slug/.lane-signal" ] && echo 1 || echo 0)"
+check "injection attempt: blocked message sent" "$(grep -q 'Lane #42: blocked: lane stopped without a valid signal' "$rex_log" 2>/dev/null && echo 1 || echo 0)"
+check "injection attempt: payload not typed into the pane" "$(! grep -qF 'rm -rf' "$rex_log" 2>/dev/null && echo 1 || echo 0)"
 rm -rf "$d9"
 
 # Test 10: fallback path — .lane-signal absent but valid .env.lane → send fallback
@@ -167,8 +169,8 @@ MOCK_TOPLEVEL="$d10/.worktrees/42-slug" bash "$HOOK" <<< ""
 got_fallback="$(cat "$rex_log" 2>/dev/null || echo "")"
 check "fallback: rex send called when .lane-signal absent" "$([ -n "$got_fallback" ] && echo 1 || echo 0)"
 check "fallback: message contains Lane #42" "$(echo "$got_fallback" | grep -q 'Lane #42' && echo 1 || echo 0)"
-check "fallback: message contains branch" "$(echo "$got_fallback" | grep -q "$branch_name" && echo 1 || echo 0)"
-check "fallback: message contains 'turn ended, no signal yet'" "$(echo "$got_fallback" | grep -q 'turn ended, no signal yet' && echo 1 || echo 0)"
+check "fallback: message does not contain branch" "$(echo "$got_fallback" | grep -q "$branch_name" && echo 0 || echo 1)"
+check "fallback: message contains 'no signal yet', not blocked:" "$(echo "$got_fallback" | grep -q 'no signal yet (may be waiting on reviewers)' && ! echo "$got_fallback" | grep -q 'blocked:' && echo 1 || echo 0)"
 rm -rf "$d10"
 
 # Test 11: fallback absent-signal with missing FOREMAN_BLOCK — silent exit, no rex call
@@ -176,7 +178,7 @@ d11="$(mktemp -d)"; mkdir -p "$d11/.worktrees/42-slug"
 printf 'ISSUE=42\nREX_SESSION_ID=ses1\n' > "$d11/.worktrees/42-slug/.env.lane"  # FOREMAN_BLOCK missing
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d11/.worktrees/42-slug" bash "$HOOK" <<< ""
-check "fallback with missing FOREMAN_BLOCK: silent exit" "$([ ! -f "$rex_log" ] && echo 1 || echo 0)"
+check "fallback with missing FOREMAN_BLOCK: rex not called" "$([ ! -f "$rex_log" ] && echo 1 || echo 0)"
 rm -rf "$d11"
 
 # Test 12: newline injection in signal — delivered text has no newline
