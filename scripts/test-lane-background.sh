@@ -38,6 +38,7 @@ export REX_SESSION=ses1 REX_BLOCK=blk1 MOCK_DIR="$mock" REX_LOG="$mock/rex.log" 
 
 cat > "$bin/rex" <<'STUB'
 #!/usr/bin/env bash
+[[ -f "$MOCK_DIR/rexfail" ]] && exit 1
 printf '%s\n' "$*" >> "$REX_LOG"
 case "$1" in
   split) printf '{"block_ids":["blk9"]}\n' ;;
@@ -67,7 +68,8 @@ cat <<'STUB'
 n=$(( $(cat "$MOCK_DIR/claude.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_DIR/claude.calls"
 printf '%s\n' "$@" > "$MOCK_DIR/claude.argv.$n"
 echo '{"type":"system","subtype":"init"}'
-[[ -f "$MOCK_DIR/sleep" ]] && sleep "$(cat "$MOCK_DIR/sleep")"
+# Background sleep: a grandchild of the runner, like a dev server claude starts.
+if [[ -f "$MOCK_DIR/sleep" ]]; then sleep "$(cat "$MOCK_DIR/sleep")" & echo $! > "$MOCK_DIR/sleep.pid"; wait; fi
 denials='[]'
 [[ -f "$MOCK_DIR/denied" ]] && denials='[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"curl x"}}]'
 printf '{"type":"result","subtype":"success","permission_denials":%s}\n' "$denials"
@@ -89,7 +91,9 @@ wait_bg() { local pid i=0; pid="$(env_get "$1" LANE_PID)"; while running "$pid" 
 last_argv() { cat "$mock/claude.argv.$(cat "$mock/claude.calls")"; }
 sent() { grep -qxF -- "send -s ${2:-ses1} -b ${3:-blk1} $1" "$REX_LOG"; }
 splits() { grep -c '^split ' "$REX_LOG"; }
-mock_reset() { rm -f "$mock/sleep" "$mock/signal" "$mock/denied" "$mock/rc"; : > "$REX_LOG"; }
+mock_reset() { rm -f "$mock/sleep" "$mock/sleep.pid" "$mock/signal" "$mock/denied" "$mock/rc" "$mock/rexfail"; : > "$REX_LOG"; }
+# Wait (5 s max) for the stub's sleep to start, then print its PID.
+sleep_pid() { local i=0; while [[ ! -s "$mock/sleep.pid" ]] && (( i < 50 )); do sleep 0.1; i=$((i + 1)); done; cat "$mock/sleep.pid"; }
 row() { lane status | grep -F "$(wt "$1")"$'\t'; }
 
 # AC1: --background starts with no pane, a log, a saved session id and mode in status
@@ -230,6 +234,53 @@ check "AC11: lane done removes the worktree" "$(yes_if [ ! -d "$(wt 101-alpha)" 
 check "AC11: lane done removes the branch" "$(yes_if not git -C "$repo" rev-parse --verify -q feat/101-alpha)"
 check "AC11: lane done tries no pane close" "$(yes_if not grep -q '^block close' "$REX_LOG")"
 check "AC11: lane done prints no error" "$(yes_if not grep -qiE 'error|could not' <<< "$out")"
+
+# Review follow-ups on a fresh lane. A stray non-lane dir doesn't count toward the cap.
+mock_reset
+mkdir -p "$repo/.worktrees/notes"
+out="$(lane start 104 delta claude sonnet --background)"; rc=$?
+wait_bg 104-delta
+check "AC4: a non-lane dir under .worktrees/ doesn't count toward the cap" "$(yes_if [ "$rc" -eq 0 ])"
+lane reply 104 "go on" > /dev/null
+wait_bg 104-delta
+check "AC5: reply keeps the model the lane was started with" "$(yes_if grep -qxF -- sonnet <<< "$(last_argv | grep -xA1 -- --model)")"
+
+mock_reset
+echo 30 > "$mock/sleep"
+lane start 104 --background > /dev/null
+gpid="$(sleep_pid)"
+lane start 104 --background > /dev/null
+check "AC9: restart kills the old lane's whole process tree" "$(yes_if not running "$gpid")"
+gpid="$(sleep_pid)"
+lane 'done' 104 --force > /dev/null 2>&1; lane start 104 delta --background > /dev/null; wait_bg 104-delta  # recreate after done
+check "AC11: lane done kills the lane's whole process tree" "$(yes_if not running "$gpid")"
+
+mock_reset
+echo "blocked: need the deploy key" > "$mock/signal"
+touch "$mock/rexfail"
+lane start 104 --background > /dev/null
+wait_bg 104-delta
+check "AC7: an undelivered lane signal is kept, not replaced by the exit message" \
+  "$(yes_if grep -qx 'blocked: need the deploy key' "$(wt 104-delta)/.lane-signal")"
+
+mock_reset
+touch "$mock/denied"
+echo "handoff: PR #6 ready for review" > "$mock/signal"
+lane start 104 --background > /dev/null
+wait_bg 104-delta
+check "AC8: a denial followed by a handoff sends no tool denied" "$(yes_if not grep -q 'tool denied' "$REX_LOG")"
+
+mock_reset
+printf 'before\033]52;c;QUFB\007after\n' >> "$(wt 104-delta)/.lane.log"
+out="$(lane log 104)"
+check "AC10: lane log strips terminal control characters" "$(yes_if bash -c 'grep -q beforeafter <<< "$1" || grep -q "before.*after" <<< "$1"; ! LC_ALL=C grep -q $'"'"'[\033\007]'"'"' <<< "$1"' _ "$out")"
+
+mock_reset
+echo orig > "$T/victim"
+rm -f "$(wt 104-delta)/.lane.log"; ln -s "$T/victim" "$(wt 104-delta)/.lane.log"
+lane reply 104 "again" > /dev/null
+wait_bg 104-delta
+check "AC5: the runner never appends through a symlinked .lane.log" "$(yes_if [ "$(cat "$T/victim")" == orig ])"
 
 # AC12: docs cover the flag, reply, log and claude --resume <id>
 for doc in lane.md foreman.md; do
