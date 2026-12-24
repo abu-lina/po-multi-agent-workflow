@@ -79,6 +79,14 @@ check "AC4: lane status leaves refs, worktrees and HEADs unchanged" "$(yes_if [ 
 check "AC4: lane status does not fetch (origin/main still misses the unfetched commit)" \
   "$(yes_if [ "$(main_col 2-behind)" == "BEHIND 2" ])"
 
+# A trial merge that errors (unrelated history) must not read as a clean BEHIND.
+g -C "$repo" worktree add -q --orphan -b feat/4-orphan "$repo/.worktrees/4-orphan" 2>/dev/null
+commit_file "$repo/.worktrees/4-orphan" orphan.txt x
+check "merge-tree error shows ?, not BEHIND" "$(yes_if [ "$(main_col 4-orphan)" == "?" ])"
+# A detached worktree has no branch to compare, so it must not claim up to date.
+g -C "$repo" worktree add -q --detach "$repo/.worktrees/5-detached" origin/main 2>/dev/null
+check "detached worktree shows ?, not -" "$(yes_if [ "$(main_col 5-detached)" == "?" ])"
+
 # Without an origin/main ref, status can't tell, so it must not claim up to date.
 g -C "$repo" update-ref -d refs/remotes/origin/main
 check "no origin/main ref shows ?, not -" "$(yes_if [ "$(main_col 2-behind)" == "?" ])"
