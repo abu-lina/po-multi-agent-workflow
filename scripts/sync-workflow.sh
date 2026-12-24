@@ -5,6 +5,7 @@
 #   bash scripts/sync-workflow.sh               # sync to the template's latest release tag
 #   bash scripts/sync-workflow.sh --ref <tag>   # sync to a given tag, or --ref main
 #   bash scripts/sync-workflow.sh --init        # first-time setup: also copy init-only files
+#   bash scripts/sync-workflow.sh --worktree    # allow syncing a lane worktree (.worktrees/*)
 #
 # SYNCED files are overwritten on every run (process improvements propagate).
 # The list is the SYNC_FILES array below; it is the only copy. The synced ref
@@ -56,6 +57,7 @@ SYNC_FILES=(
   .claude/hooks/sync-workflow-on-start.sh
   .claude/hooks/ui-taste-gate.sh
   .claude/hooks/strip-attribution.sh
+  .claude/hooks/no-session-rename.sh
   .claude/hooks/foreman-no-code-gate.sh
   .claude/hooks/foreman-no-read-src-gate.sh
   .claude/hooks/lib/tool-paths.sh
@@ -74,10 +76,12 @@ INIT_ONLY_FILES=(
 )
 
 INIT=0
+WORKTREE=0
 REF=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
+    --worktree) WORKTREE=1 ;;
     --ref) [[ -n "${2:-}" ]] || { echo "--ref needs a tag or main" >&2; exit 1; }; REF="$2"; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -85,7 +89,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 root="$(git rev-parse --show-toplevel)" || { echo "not inside a git repo" >&2; exit 1; }
-[[ "$root" == */.worktrees/* ]] && { echo "run sync-workflow.sh from the main checkout, not a worktree" >&2; exit 1; }
+[[ "$root" == */.worktrees/* && "$WORKTREE" == 0 ]] && { echo "run sync-workflow.sh from the main checkout, not a worktree (pass --worktree to sync this worktree on purpose)" >&2; exit 1; }
 
 # Validate .workflow-ignore before touching anything.
 IGNORED=()
