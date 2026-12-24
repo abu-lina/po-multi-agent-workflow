@@ -270,8 +270,8 @@ _lane_bg_launch() {
     return 1
   fi
   pidfile="$(_lane_pidfile "$dir")" || return 1
-  if [[ -L "$pidfile" ]]; then
-    printf 'lane #%s: %s is a symlink; remove it and retry\n' "$issue" "$pidfile" >&2
+  if [[ -L "$pidfile" || -L "${pidfile%/*}" ]]; then
+    printf 'lane #%s: %s or its directory is a symlink; remove it and retry\n' "$issue" "$pidfile" >&2
     return 1
   fi
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane.sh" || return 1
@@ -282,7 +282,7 @@ _lane_bg_launch() {
   pid=$!
   set +m
   # rm, then noclobber, so a symlink planted after the check is never written through.
-  if ! { mkdir -p -m 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
+  if ! { mkdir -p -m 700 "${pidfile%/*}" && chmod 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
     sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
