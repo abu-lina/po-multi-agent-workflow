@@ -35,6 +35,8 @@ echo "# v1.1.0 change" >> "$tpl/reference/operate.md"
 git -C "$tpl" commit -qam v1.1.0 && git -C "$tpl" tag v1.1.0
 echo "# main-only change" >> "$tpl/docs/agents/lane.md"
 git -C "$tpl" commit -qam "main only"
+# Pre-releases and stray tags are not releases, even though they sort higher.
+git -C "$tpl" tag v9.0.0-rc1 && git -C "$tpl" tag zzz-stray
 export WORKFLOW_TEMPLATE_URL="file://$tpl"
 
 # Fresh consumer: a git repo with only the sync script and its hook, committed.
@@ -129,6 +131,8 @@ check "AC7 clean and behind: hook changes no file" "$([[ -z "$(changes "$c")" ]]
 run_sync "$c" >/dev/null; commit_all "$c"
 out="$(run_hook "$c")"
 check "AC7 clean and current: hook prints nothing" "$([[ -z "$out" ]] && echo 1 || echo 0)"
+c2="$(new_consumer ac7-main)"; run_sync "$c2" --ref main >/dev/null; commit_all "$c2"
+check "AC7 pinned to main: hook prints nothing" "$([[ -z "$(run_hook "$c2")" ]] && echo 1 || echo 0)"
 git -C "$c" reset -q --hard HEAD~1   # back to v1.0.0
 echo "edit" >> "$c/docs/agents/lane.md"
 out="$(run_hook "$c")"

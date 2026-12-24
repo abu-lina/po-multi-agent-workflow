@@ -94,6 +94,7 @@ if [[ -f "$root/.workflow-ignore" ]]; then
     line="${line%%#*}"; line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
     [[ -z "$line" ]] && continue
     if [[ "$line" == *..* ]] || ! printf '%s\n' "${SYNC_FILES[@]}" | grep -qxF -- "$line"; then
+      line="$(printf '%s' "$line" | tr -dc '[:print:]' | head -c 120)"
       echo "error: .workflow-ignore entry '$line' is not a synced file (must be in SYNC_FILES, no '..'); nothing changed" >&2
       exit 1
     fi
@@ -102,9 +103,12 @@ if [[ -f "$root/.workflow-ignore" ]]; then
 fi
 
 if [[ -z "$REF" ]]; then
-  REF="$(git ls-remote --tags --refs --sort=-v:refname "$TEMPLATE_URL" 2>/dev/null | head -n 1 | sed 's|.*refs/tags/||')"
+  # Releases are plain vX.Y.Z tags; pre-releases and other tags never count.
+  REF="$(git ls-remote --tags --refs --sort=-v:refname "$TEMPLATE_URL" 2>/dev/null \
+    | sed -n 's|.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' | head -n 1)"
   [[ -n "$REF" ]] || { echo "no release tag found in $TEMPLATE_URL; use --ref main" >&2; exit 1; }
 fi
+[[ "$REF" =~ ^[A-Za-z0-9._/-]{1,64}$ && "$REF" != -* ]] || { echo "invalid ref" >&2; exit 1; }
 
 current="$(cat "$root/.workflow-version" 2>/dev/null || true)"
 if [[ "$INIT" == 0 && "$REF" != main && "$REF" == "$current" ]]; then
@@ -129,8 +133,11 @@ copy_file() {
   echo "  updated $1"
 }
 
-for f in "${SYNC_FILES[@]}"; do
-  [[ -f "$tmpdir/template/$f" ]] || { echo "template missing $f" >&2; exit 1; }
+# Check everything we'll copy before writing anything.
+needed=("${SYNC_FILES[@]}")
+[[ "$INIT" == 1 ]] && needed+=(templates/sync-workflow.yml)
+for f in "${needed[@]}"; do
+  [[ -f "$tmpdir/template/$f" ]] || { echo "template $REF is missing $f; nothing changed" >&2; exit 1; }
 done
 
 echo "Syncing workflow files..."

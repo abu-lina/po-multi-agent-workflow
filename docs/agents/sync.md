@@ -17,7 +17,7 @@ Consumers pick up the new tag on their next weekly run.
 ## In a consumer
 
 - `bash scripts/sync-workflow.sh` syncs the files in `SYNC_FILES` from the latest tag and writes the tag to `.workflow-version`. At the latest tag it prints `up to date <tag>` and changes nothing.
-- `--ref <tag>` pins a tag; `--ref main` takes unreleased changes (for testing only).
+- `--ref <tag>` pins a tag; `--ref main` takes unreleased changes (for testing only; the hook stays quiet while pinned to `main`). Only plain `vX.Y.Z` tags count as releases. Tags older than this sync scheme lack files in `SYNC_FILES`, so sync refuses them and changes nothing.
 - `--init` (first setup) also copies the init-only files, including `.github/workflows/sync-workflow.yml` from `templates/sync-workflow.yml`.
 - The session-start hook changes no file. In a clean checkout it prints `workflow <v> is behind <latest>; ...` when a newer tag exists; in a dirty one it prints `workflow sync skipped: dirty checkout`.
 
@@ -34,7 +34,7 @@ Sync prints `skipping <file> (.workflow-ignore)` and leaves that file alone. Eve
 
 ## Weekly sync PR
 
-`.github/workflows/sync-workflow.yml` runs every Monday (or by hand with `workflow_dispatch`). When a newer tag changes files, it opens one PR, "sync workflow from template <tag>", on branch `chore/workflow-sync`, listing the changed files and flagging any `.claude/settings.json` change. Later runs update the same PR. No change, no PR.
+`.github/workflows/sync-workflow.yml` runs every Monday (or by hand with `workflow_dispatch`). When a newer tag changes files, it opens one PR, "sync workflow from template <tag>", on branch `chore/workflow-sync`, listing the changed files and flagging any `.claude/settings.json` change. Later runs update the same PR. When the consumer is already at the latest tag, no PR opens.
 
 - **Repo setting:** enable Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". It's off by default, and the workflow can't open the PR without it.
 - **No secrets:** the workflow uses only `GITHUB_TOKEN` with `contents: write` and `pull-requests: write`.
