@@ -53,22 +53,25 @@ new_consumer() {
 run_sync() { (cd "$1" && shift && bash scripts/sync-workflow.sh "$@" 2>&1); }
 run_hook() { (cd "$1" && bash .claude/hooks/sync-workflow-on-start.sh 2>&1); }
 commit_all() { git -C "$1" add -A && git -C "$1" commit -qm sync >/dev/null; }
+vtag() { local t _; read -r t _ < "$1/.workflow-version" 2>/dev/null; echo "$t"; }
+# A clone of the fixture template (tags included) for cases that add or move tags.
+fork_template() { git clone -q "$tpl" "$work/$1" && git -C "$work/$1" tag -l | grep -q . && echo "$work/$1"; }
 changes() { git -C "$1" status --porcelain; }
 
 # --- AC1: latest release tag, not main; .workflow-version; --ref overrides ---
 c="$(new_consumer ac1)"
 out="$(run_sync "$c")"
 check "AC1 sync uses the latest release tag and writes .workflow-version" \
-  "$([[ "$(cat "$c/.workflow-version" 2>/dev/null)" == "v1.1.0" ]] && echo 1 || echo 0)"
+  "$([[ "$(vtag "$c")" == "v1.1.0" ]] && echo 1 || echo 0)"
 check "AC1 synced files come from the tag, not main" \
   "$(grep -q 'v1.1.0 change' "$c/docs/agents/lane.md" 2>/dev/null && ! grep -q 'main-only' "$c/docs/agents/lane.md" && echo 1 || echo 0)"
 c="$(new_consumer ac1-ref)"
 run_sync "$c" --ref v1.0.0 >/dev/null
 check "AC1 --ref <tag> overrides the latest tag" \
-  "$([[ "$(cat "$c/.workflow-version" 2>/dev/null)" == "v1.0.0" ]] && ! grep -q 'v1.1.0 change' "$c/docs/agents/lane.md" 2>/dev/null && echo 1 || echo 0)"
+  "$([[ "$(vtag "$c")" == "v1.0.0" ]] && ! grep -q 'v1.1.0 change' "$c/docs/agents/lane.md" 2>/dev/null && echo 1 || echo 0)"
 run_sync "$c" --ref main >/dev/null
 check "AC1 --ref main syncs the template's main" \
-  "$([[ "$(cat "$c/.workflow-version" 2>/dev/null)" == "main" ]] && grep -q 'main-only' "$c/docs/agents/lane.md" 2>/dev/null && echo 1 || echo 0)"
+  "$([[ "$(vtag "$c")" == "main" ]] && grep -q 'main-only' "$c/docs/agents/lane.md" 2>/dev/null && echo 1 || echo 0)"
 
 # --- AC2: already at the latest tag ---
 c="$(new_consumer ac2)"
@@ -146,6 +149,108 @@ for want in "gh release create" ".workflow-ignore" "Allow GitHub Actions to crea
   check "AC8 docs/agents/sync.md mentions '$want'" "$(grep -qF "$want" <<<"$doc" && echo 1 || echo 0)"
 done
 check "AC8 docs/agents/sync.md is synced to consumers" "$(sync_files | grep -qx 'docs/agents/sync.md' && echo 1 || echo 0)"
+
+# --- AC10: never go backward from an ahead consumer ---
+c="$(new_consumer ac10)"
+run_sync "$c" >/dev/null
+echo "v2.0.0 0000000000000000000000000000000000000000" > "$c/.workflow-version"; commit_all "$c"
+out="$(run_sync "$c")"; rc=$?
+check "AC10 sync refuses to go backward from an ahead consumer" \
+  "$([[ $rc -ne 0 ]] && grep -qF 'consumer v2.0.0 is ahead of v1.1.0; use --ref to downgrade' <<<"$out" && echo 1 || echo 0)"
+check "AC10 ahead consumer: sync changes nothing" "$([[ -z "$(changes "$c")" ]] && echo 1 || echo 0)"
+out="$(run_hook "$c")"
+check "AC10 hook says ahead, not behind" "$(grep -q 'ahead' <<<"$out" && ! grep -q 'behind' <<<"$out" && echo 1 || echo 0)"
+run_sync "$c" --ref v1.0.0 >/dev/null
+check "AC10 --ref downgrades an ahead consumer" "$([[ "$(vtag "$c")" == "v1.0.0" ]] && echo 1 || echo 0)"
+
+# --- AC11: unreachable template, template without release tags ---
+c="$(new_consumer ac11)"
+for args in "" "--ref v1.0.0"; do
+  # shellcheck disable=SC2086
+  out="$(WORKFLOW_TEMPLATE_URL="file://$work/no-such-template" run_sync "$c" $args)"; rc=$?
+  check "AC11 unreachable template ('$args'): git's error, our message, exit 1 not 128" \
+    "$([[ $rc -eq 1 ]] && grep -q 'fatal:' <<<"$out" && grep -q 'cannot reach template' <<<"$out" && echo 1 || echo 0)"
+done
+check "AC11 unreachable template changes nothing" "$([[ -z "$(changes "$c")" ]] && echo 1 || echo 0)"
+notags="$(fork_template tpl-notags)"; git -C "$notags" tag -l | xargs git -C "$notags" tag -d >/dev/null
+for args in "" "--init"; do
+  # shellcheck disable=SC2086
+  out="$(WORKFLOW_TEMPLATE_URL="file://$notags" run_sync "$c" $args)"; rc=$?
+  check "AC11 no release tag ('$args'): plain message naming --ref main" \
+    "$([[ $rc -ne 0 ]] && grep -q 'no release tag' <<<"$out" && grep -qF -- '--ref main' <<<"$out" && echo 1 || echo 0)"
+done
+check "AC11 no release tag changes nothing" "$([[ -z "$(changes "$c")" ]] && echo 1 || echo 0)"
+
+# --- AC12: symlinks in the template are refused ---
+sl="$(fork_template tpl-symlink)"
+rm "$sl/reference/polish.md"; ln -s /etc/hosts "$sl/reference/polish.md"
+git -C "$sl" add -A && git -C "$sl" commit -qm symlink && git -C "$sl" tag v1.2.0
+c="$(new_consumer ac12)"
+out="$(WORKFLOW_TEMPLATE_URL="file://$sl" run_sync "$c")"; rc=$?
+check "AC12 symlinked file: sync refuses and reports the path" \
+  "$([[ $rc -ne 0 ]] && grep -q 'symlink' <<<"$out" && grep -qF 'reference/polish.md' <<<"$out" && echo 1 || echo 0)"
+check "AC12 symlinked file: nothing changed" "$([[ -z "$(changes "$c")" ]] && echo 1 || echo 0)"
+sd="$(fork_template tpl-symlink-dir)"
+git -C "$sd" mv .claude/hooks/lib real-lib && ln -s ../../real-lib "$sd/.claude/hooks/lib"
+git -C "$sd" add -A && git -C "$sd" commit -qm "symlink dir" && git -C "$sd" tag v1.2.0
+out="$(WORKFLOW_TEMPLATE_URL="file://$sd" run_sync "$c")"; rc=$?
+check "AC12 file under a symlinked dir: sync refuses and reports the path" \
+  "$([[ $rc -ne 0 ]] && grep -q 'symlink' <<<"$out" && grep -qF '.claude/hooks/lib' <<<"$out" && echo 1 || echo 0)"
+check "AC12 symlinked dir: nothing changed" "$([[ -z "$(changes "$c")" ]] && echo 1 || echo 0)"
+
+# --- AC13: strict tag chooser, tag + commit SHA recorded, moved tag reported ---
+odd="$(fork_template tpl-odd)"
+git -C "$odd" commit -q --allow-empty -m v1.9.0 && git -C "$odd" tag v1.9.0
+echo "# v1.10.0 change" >> "$odd/docs/agents/lane.md"
+git -C "$odd" commit -qam v1.10.0 && git -C "$odd" tag -a v1.10.0 -m v1.10.0
+git -C "$odd" commit -q --allow-empty -m odd
+git -C "$odd" tag z/refs/tags/v9.9.9 && git -C "$odd" tag v9.9.9x && git -C "$odd" tag release/v8.0.0
+c="$(new_consumer ac13)"
+WORKFLOW_TEMPLATE_URL="file://$odd" run_sync "$c" >/dev/null
+check "AC13 tag chooser ignores odd tag names and picks the highest vX.Y.Z (v1.10.0)" "$([[ "$(vtag "$c")" == "v1.10.0" ]] && echo 1 || echo 0)"
+check "AC13 .workflow-version records the tag and its commit SHA" \
+  "$([[ "$(cat "$c/.workflow-version")" == "v1.10.0 $(git -C "$odd" rev-parse 'v1.10.0^{commit}')" ]] && echo 1 || echo 0)"
+commit_all "$c"
+out="$(WORKFLOW_TEMPLATE_URL="file://$odd" run_sync "$c")"
+check "AC13 annotated tag at the recorded commit is up to date" "$(grep -qx 'up to date v1.10.0' <<<"$out" && echo 1 || echo 0)"
+out="$(WORKFLOW_TEMPLATE_URL="file://$odd" run_hook "$c")"
+check "AC13 hook ignores odd tag names" "$([[ -z "$out" ]] && echo 1 || echo 0)"
+echo "# moved" >> "$odd/reference/operate.md"
+git -C "$odd" commit -qam moved && git -C "$odd" tag -f -a v1.10.0 -m moved >/dev/null
+out="$(WORKFLOW_TEMPLATE_URL="file://$odd" run_sync "$c")"
+check "AC13 sync reports a moved tag and resyncs" \
+  "$(grep -q 'v1.10.0 moved' <<<"$out" && grep -q '# moved' "$c/reference/operate.md" && echo 1 || echo 0)"
+check "AC13 moved tag: .workflow-version has the new SHA" \
+  "$([[ "$(cat "$c/.workflow-version")" == "v1.10.0 $(git -C "$odd" rev-parse 'v1.10.0^{commit}')" ]] && echo 1 || echo 0)"
+
+# --- AC14: weekly workflow checkout and push ---
+check "AC14 workflow checks out the default branch" "$(grep -q 'ref: ${{ github.event.repository.default_branch }}' "$yml" && echo 1 || echo 0)"
+check "AC14 workflow pushes with --force-with-lease, never plain --force" \
+  "$(grep -q 'git push --force-with-lease' "$yml" && ! grep -qE -- '--force( |$)' "$yml" && echo 1 || echo 0)"
+check "AC14 actions/checkout is pinned to a commit SHA" "$(grep -qE 'uses: actions/checkout@[0-9a-f]{40}( |$)' "$yml" && echo 1 || echo 0)"
+
+# --- AC15: hook bounds ls-remote; dirty line only when behind ---
+mkdir -p "$work/tbin"
+printf '#!/bin/sh\necho "$*" > "%s/timeout.args"\nshift\nexec "$@"\n' "$work" > "$work/tbin/timeout"; chmod +x "$work/tbin/timeout"
+c="$(new_consumer ac15)"; run_sync "$c" >/dev/null; commit_all "$c"
+(cd "$c" && PATH="$work/tbin:$PATH" bash .claude/hooks/sync-workflow-on-start.sh >/dev/null 2>&1)
+check "AC15 hook runs ls-remote under 'timeout 5' when timeout exists" "$(grep -q '^5 git .*ls-remote' "$work/timeout.args" 2>/dev/null && echo 1 || echo 0)"
+echo "edit" >> "$c/docs/agents/lane.md"
+check "AC15 dirty but current: hook prints nothing" "$([[ -z "$(run_hook "$c")" ]] && echo 1 || echo 0)"
+
+# --- AC16: docs ---
+for want in "no CI checks" "required status check" "first release tag"; do
+  check "AC16 docs/agents/sync.md mentions '$want'" "$(grep -qF "$want" <<<"$doc" && echo 1 || echo 0)"
+done
+
+# --- Self-overwrite guard: sync replaces its own script with different content and still finishes ---
+so="$(fork_template tpl-selfwrite)"
+{ for _ in $(seq 400); do echo 'echo CORRUPTED; exit 3'; done; cat "$ROOT/scripts/sync-workflow.sh"; } > "$so/scripts/sync-workflow.sh"
+git -C "$so" commit -qam selfwrite && git -C "$so" tag v1.2.0
+c="$(new_consumer selfwrite)"
+out="$(WORKFLOW_TEMPLATE_URL="file://$so" run_sync "$c")"; rc=$?
+check "sync that overwrites its own script with different content finishes cleanly" \
+  "$([[ $rc -eq 0 ]] && grep -q '^Done\.' <<<"$out" && ! grep -q CORRUPTED <<<"$out" && cmp -s "$so/scripts/sync-workflow.sh" "$c/scripts/sync-workflow.sh" && echo 1 || echo 0)"
 
 # --- AC9: wired into scripts/verify ---
 check "AC9 scripts/verify runs this test" "$(grep -qF 'tests/scripts/sync-workflow-release.test.sh' "$ROOT/scripts/verify" && echo 1 || echo 0)"
