@@ -68,7 +68,9 @@ snapshot() {
     g -C "$wt" status --porcelain --untracked-files=all
     g -C "$wt" rev-parse HEAD
   done
-  ls -la "$repo/.git" | grep -E 'FETCH_HEAD|MERGE_HEAD|ORIG_HEAD|AUTO_MERGE' || true
+  for f in FETCH_HEAD MERGE_HEAD ORIG_HEAD AUTO_MERGE; do
+    [[ -e "$repo/.git/$f" ]] && cksum "$repo/.git/$f"
+  done
 }
 before="$(snapshot)"
 status > /dev/null
@@ -76,6 +78,10 @@ after="$(snapshot)"
 check "AC4: lane status leaves refs, worktrees and HEADs unchanged" "$(yes_if [ "$before" == "$after" ])"
 check "AC4: lane status does not fetch (origin/main still misses the unfetched commit)" \
   "$(yes_if [ "$(main_col 2-behind)" == "BEHIND 2" ])"
+
+# Without an origin/main ref, status can't tell, so it must not claim up to date.
+g -C "$repo" update-ref -d refs/remotes/origin/main
+check "no origin/main ref shows ?, not -" "$(yes_if [ "$(main_col 2-behind)" == "?" ])"
 
 # AC5
 stage6() { awk '/^## Stage 6/,/^## Stage 7/' "$ROOT/docs/agents/foreman.md"; }

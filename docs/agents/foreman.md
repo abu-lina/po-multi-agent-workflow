@@ -171,6 +171,8 @@ If code review forces a fix:
 2. The owner merges, one PR at a time. The foreman never merges.
 
 3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked). Before each rebase, check in that worktree: `git status` is clean, there is no fresh `.lane-signal` the foreman hasn't read, and no rebase in progress. If any check fails, skip the lane and brief it (or wait until it goes idle).
+
+   Before the foreman rebases anything, run `git fetch origin main` in the main checkout, then `scripts/lane status`, and read the MAIN column (status never fetches, so fetch first). `-` means up to date: skip that lane. `BEHIND <n>` means a clean rebase: run the commands below. `CONFLICT` means the rebase would conflict: skip the commands and go straight to step 4's brief. `?` means there's no `origin/main` ref yet: fetch again.
    ```bash
    git -C .worktrees/<other-issue>-<slug> fetch origin main
    git -C .worktrees/<other-issue>-<slug> rebase origin/main
