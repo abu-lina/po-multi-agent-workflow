@@ -218,9 +218,27 @@ _lane_orphan_group() {
   pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
   [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) || return 1
   ! kill -0 "$pid" 2>/dev/null && pgrep -g "$pid" > /dev/null || return 1
-  lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' |
-    awk -v d="$dir" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }' || return 1
+  _lane_cwd_in "$dir" -g "$pid" || return 1
   printf '%s\n' "$pid"
+}
+
+# True when some process lsof selects (-g <pgid> or -p <pid>) has its cwd in the lane.
+_lane_cwd_in() {
+  lsof -a "$2" "$3" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' |
+    awk -v d="$1" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }'
+}
+
+# PIDs of a claude on this session the lane owns: in the dead runner's group or with its cwd in
+# the lane (resumed by hand there). Only claude has the flag before the id: the runner and its
+# watchdog (which outlives a killed runner) carry the bare id. LC_ALL=C: pgrep fails on non-UTF-8.
+_lane_session_claude() {
+  local dir="$1" sid="$2" pgid p
+  pgid="$(_lane_orphan_group "$dir")"
+  for p in $(LC_ALL=C pgrep -f -- "(--session-id|--resume)[ =]$sid"); do
+    if [[ -n "$pgid" && "$(ps -o pgid= -p "$p" | tr -d ' ')" == "$pgid" ]] || _lane_cwd_in "$dir" -p "$p"; then
+      printf '%s\n' "$p"
+    fi
+  done
 }
 
 # The runner or orphan group leader, its descendants and its group.
@@ -264,8 +282,9 @@ _lane_bg_state() {
 # Detached runner: claude -p, then report an exit without a signal or with a denied tool.
 _lane_bg_launch() {
   local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid pidfile log="$2/.lane.log"
-  [[ "${LANE_TIMEOUT:-7200}" =~ ^[1-9][0-9]*$ ]] ||
-    { printf 'lane #%s: LANE_TIMEOUT must be whole seconds, got %q\n' "$issue" "$LANE_TIMEOUT" >&2; return 1; }
+  # The length check first: a longer number overflows bash arithmetic.
+  [[ "${LANE_TIMEOUT:-7200}" =~ ^[1-9][0-9]{0,5}$ ]] && (( ${LANE_TIMEOUT:-7200} <= 604800 )) ||
+    { printf 'lane #%s: LANE_TIMEOUT must be whole seconds from 1 to 604800 (7 days), got %q\n' "$issue" "$LANE_TIMEOUT" >&2; return 1; }
   # The agent can plant a FIFO (the runner's >> would block) or a symlink (it would append through it).
   if [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]]; then
     printf 'lane #%s: %s is not a regular file; remove it and retry\n' "$issue" "$log" >&2
@@ -326,15 +345,19 @@ _lane_bg_run() {
   # Explicit: a user-level defaultMode of bypassPermissions would skip the project allowlist.
   # LANE_RUNNER: the Stop hook leaves a turn without a signal to this runner's single message.
   # No terminal prompt may hang a headless run: git fails instead of asking, stdin is empty.
+  # An ssh command the user set wins: GIT_SSH_COMMAND overrides GIT_SSH and core.sshCommand.
+  local ssh=()
+  [[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ]] && ! git config core.sshCommand > /dev/null &&
+    ssh=(GIT_SSH_COMMAND="ssh -o BatchMode=yes")
   started=$SECONDS
-  LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+  env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
     claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" < /dev/null >> "$log" 2>&1 &
   cpid=$!
   # Watchdog: after LANE_TIMEOUT, TERM claude and its children, then KILL what is left (a process
   # stopped on a tty read ignores TERM). _lane_bg_exit reaps its leftover sleep with the group.
   # The PPID check: after a kill -9 of the runner, $cpid may name a reused PID.
   # shellcheck disable=SC2086 # one PID per word
-  ( sleep "$timeout"; [[ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" == "$$" ]] || exit
+  ( sleep "$timeout" && [[ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" == "$$" ]] || exit
     kids="$(_lane_tree "$cpid")"; kill -TERM "$cpid" $kids; sleep 2; kill -KILL "$cpid" $kids ) > /dev/null 2>&1 &
   wpid=$!
   wait "$cpid"
@@ -623,9 +646,8 @@ lane_reply() {
   sid="$(_lane_env "$dir" LANE_SESSION_ID)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { printf 'lane #%s has no valid LANE_SESSION_ID in .env.lane\n' "$issue" >&2; return 1; }
   # A runner killed with -9 can leave claude running on this session; a second --resume would fork it.
-  # Matches a claude resumed by hand too. Only claude has the flag before the id: the runner and its
-  # watchdog (which outlives a killed runner) carry the bare id. LC_ALL=C: pgrep fails on non-UTF-8.
-  if pid="$(LC_ALL=C pgrep -f -- "(--session-id|--resume)[ =]$sid" | tr '\n' ' ')" && [[ -n "$pid" ]]; then
+  pid="$(_lane_session_claude "$dir" "$sid" | tr '\n' ' ')"
+  if [[ -n "$pid" ]]; then
     printf 'lane #%s: an orphaned or hand-resumed claude still runs session %s (pid %s); stop it (kill %s) and retry\n' "$issue" "$sid" "${pid% }" "${pid% }" >&2
     return 1
   fi
