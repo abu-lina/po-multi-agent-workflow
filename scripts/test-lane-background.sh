@@ -71,6 +71,8 @@ STUB
 cat <<'STUB'
 n=$(( $(cat "$MOCK_DIR/claude.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_DIR/claude.calls"
 printf '%s\n' "$@" > "$MOCK_DIR/claude.argv.$n"
+{ printf 'GIT_TERMINAL_PROMPT=%s\nGIT_ASKPASS=%s\n' "${GIT_TERMINAL_PROMPT-unset}" "${GIT_ASKPASS-unset}"
+  [[ /dev/stdin -ef /dev/null ]] && echo 'stdin=null'; } > "$MOCK_DIR/claude.env.$n"
 echo '{"type":"system","subtype":"init"}'
 [[ -f "$MOCK_DIR/readstdin" ]] && cat > "$MOCK_DIR/stdin.$n"
 # A descendant that ignores SIGTERM, and one holding the lane's dev-server port.
@@ -641,6 +643,69 @@ rm -f "$pids"; mv "$T/pids-real" "$pids"
 # #96 AC10: the comment at the runner's .lane.log open says a late FIFO hangs the runner with no signal
 check "#96 AC10: the .lane.log comment says a FIFO hangs the runner before claude starts, lane shows running" \
   "$(yes_if bash -c 'grep -q "hangs the runner before claude starts" "$1" && grep -q "shows running until done" "$1"' _ "$SCRIPTS/lane.sh")"
+
+# #117: background lanes can finish. Lane 101-alpha is idle here.
+settings="$SCRIPTS/../.claude/settings.json"
+# True when some Bash(...) pattern in the given permissions list matches the command, glob-style.
+perm_matches() {
+  local list="$1" cmd="$2" pat
+  while IFS= read -r pat; do
+    # shellcheck disable=SC2053 # $pat is a glob on purpose
+    [[ "$cmd" == $pat ]] && return 0
+  done < <(jq -r --arg l "$list" '.permissions[$l][] | select(startswith("Bash(")) | ltrimstr("Bash(") | rtrimstr(")")' "$settings")
+  return 1
+}
+
+# #117 AC1: the allowlist lets a background lane verify, open and ready its PR, but never merge
+for cmd in 'bash scripts/verify' 'gh pr create --draft --title "fix: x" --body-file /tmp/body.md' 'gh pr ready 12'; do
+  check "#117 AC1: the allowlist allows: $cmd" "$(yes_if perm_matches allow "$cmd")"
+done
+for cmd in 'gh pr merge' 'gh pr merge 12 --squash'; do
+  check "#117 AC1: the allowlist doesn't allow: $cmd" "$(yes_if not perm_matches allow "$cmd")"
+  check "#117 AC1: the denylist denies: $cmd" "$(yes_if perm_matches deny "$cmd")"
+done
+
+# #117 AC2: claude -p runs without a terminal prompt and stops after LANE_TIMEOUT
+mock_reset
+echo 30 > "$mock/sleep"
+LANE_TIMEOUT=1 lane reply 101 "work" > /dev/null
+spid="$(sleep_pid)"
+cpid="$(LC_ALL=C pgrep -f -- "$bin/claude .*$(env_get 101-alpha LANE_SESSION_ID)" | head -1)"
+wait_bg 101-alpha
+n="$(cat "$mock/claude.calls")"
+check "#117 AC2: claude runs with GIT_TERMINAL_PROMPT=0" "$(yes_if grep -qx 'GIT_TERMINAL_PROMPT=0' "$mock/claude.env.$n")"
+askpass="$(sed -n 's/^GIT_ASKPASS=//p' "$mock/claude.env.$n")"
+check "#117 AC2: claude runs with a GIT_ASKPASS that fails" "$(yes_if bash -c '[[ "$1" != unset && -n "$1" ]] && ! "$1" "Password: " < /dev/null' _ "$askpass")"
+check "#117 AC2: claude runs with stdin from /dev/null" "$(yes_if grep -qx 'stdin=null' "$mock/claude.env.$n")"
+check "#117 AC2: a run past LANE_TIMEOUT stops claude and its children" "$(yes_if bash -c '[[ -n "$1" && -n "$2" ]]' _ "$cpid" "$spid")"
+check "#117 AC2: claude is gone after the timeout" "$(yes_if gone "$cpid")"
+check "#117 AC2: claude's child is gone after the timeout" "$(yes_if gone "$spid")"
+check "#117 AC2: the foreman pane gets blocked: lane timed out" "$(yes_if sent 'Lane #101: blocked: lane timed out (see .lane.log)')"
+mock_reset
+calls_before="$(cat "$mock/claude.calls")"
+out="$(LANE_TIMEOUT=2h lane reply 101 "work")"; rc=$?
+check "#117 AC2: a LANE_TIMEOUT that isn't whole seconds is refused" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q LANE_TIMEOUT <<< "$2"' _ "$rc" "$out")"
+check "#117 AC2: no claude runs with an invalid LANE_TIMEOUT" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+
+# #117 AC3: reply refuses while an orphaned claude of the lane runs, and starts no second --resume
+mock_reset
+echo 30 > "$mock/sleep"
+lane reply 101 "work" > /dev/null
+sleep_pid > /dev/null
+rpid="$(cat "$repo/.git/lane-pids/101-alpha")"
+cpid="$(LC_ALL=C pgrep -f -- "$bin/claude .*$(env_get 101-alpha LANE_SESSION_ID)" | head -1)"
+kill -9 "$rpid"; gone "$rpid"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane reply 101 "again")"; rc=$?
+check "#117 AC3: reply refuses while an orphaned claude runs" "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi orphan <<< "$2"' _ "$rc" "$out")"
+check "#117 AC3: the refusal names the orphaned claude's PID" "$(yes_if bash -c '[[ -n "$1" ]] && grep -qw -- "$1" <<< "$2"' _ "$cpid" "$out")"
+check "#117 AC3: no second claude --resume starts" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+kill -9 -- "-$rpid" 2>/dev/null; gone "$cpid"; rm -f "$repo/.git/lane-pids/101-alpha"
+
+# #117 AC4: lane.md documents LANE_TIMEOUT and the orphan refusal
+check "#117 AC4: lane.md documents LANE_TIMEOUT" "$(yes_if grep -qF LANE_TIMEOUT "$SCRIPTS/../docs/agents/lane.md")"
+check "#117 AC4: lane.md documents the orphan refusal" "$(yes_if grep -qi 'orphan' "$SCRIPTS/../docs/agents/lane.md")"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
