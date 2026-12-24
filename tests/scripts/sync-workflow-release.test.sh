@@ -138,7 +138,7 @@ check "AC7 dirty: hook changes no file" "$([[ "$(changes "$c")" == " M docs/agen
 
 # --- AC8: docs/agents covers the release flow ---
 doc="$(cat "$ROOT/docs/agents/sync.md" 2>/dev/null)"
-for want in "gh release create" ".workflow-ignore" "Allow GitHub Actions to create and approve pull requests" "no CI" ".github/workflows"; do
+for want in "gh release create" ".workflow-ignore" "Allow GitHub Actions to create and approve pull requests" "run no CI" ".github/workflows"; do
   check "AC8 docs/agents/sync.md mentions '$want'" "$(grep -qF "$want" <<<"$doc" && echo 1 || echo 0)"
 done
 check "AC8 docs/agents/sync.md is synced to consumers" "$(sync_files | grep -qx 'docs/agents/sync.md' && echo 1 || echo 0)"

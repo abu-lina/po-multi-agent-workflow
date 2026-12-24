@@ -2,19 +2,26 @@
 # Sync the PO multi-agent workflow from the template repo into this project.
 #
 # Usage:
-#   bash scripts/sync-workflow.sh           # update synced files only
-#   bash scripts/sync-workflow.sh --init    # first-time setup: also copy init-only files
+#   bash scripts/sync-workflow.sh               # sync to the template's latest release tag
+#   bash scripts/sync-workflow.sh --ref <tag>   # sync to a given tag, or --ref main
+#   bash scripts/sync-workflow.sh --init        # first-time setup: also copy init-only files
 #
 # SYNCED files are overwritten on every run (process improvements propagate).
-# The list is the SYNC_FILES array below; it is the only copy.
+# The list is the SYNC_FILES array below; it is the only copy. The synced ref
+# is recorded in .workflow-version.
+#
+# .workflow-ignore lists synced files this project keeps as its own, one path
+# per line (# comments allowed). Every entry must be in SYNC_FILES.
 #
 # INIT-ONLY files are copied only on --init (never overwritten after that):
 #   docs/agents/review.md
 #   docs/agents/setup-decisions.md
 #   AGENTS.md
 #   scripts/verify
+#   .github/workflows/sync-workflow.yml (from templates/sync-workflow.yml)
 #
 # After running --init, edit the init-only files to add project-specific content.
+# WORKFLOW_TEMPLATE_URL overrides the template clone URL (tests use a local repo).
 
 set -euo pipefail
 
@@ -23,7 +30,7 @@ set -euo pipefail
 main() {
 
 TEMPLATE_REPO="abu-lina/po-multi-agent-workflow"
-TEMPLATE_BRANCH="main"
+TEMPLATE_URL="${WORKFLOW_TEMPLATE_URL:-https://github.com/$TEMPLATE_REPO.git}"
 
 SYNC_FILES=(
   docs/agents/lane.md
@@ -34,6 +41,7 @@ SYNC_FILES=(
   docs/agents/skills.md
   docs/agents/advisor.md
   docs/agents/supported-agents.md
+  docs/agents/sync.md
   scripts/lane
   scripts/lane.sh
   scripts/review-bundle
@@ -66,23 +74,52 @@ INIT_ONLY_FILES=(
 )
 
 INIT=0
-for arg in "$@"; do
-  [[ "$arg" == "--init" ]] && INIT=1
+REF=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --init) INIT=1 ;;
+    --ref) [[ -n "${2:-}" ]] || { echo "--ref needs a tag or main" >&2; exit 1; }; REF="$2"; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
+  esac
+  shift
 done
 
 root="$(git rev-parse --show-toplevel)" || { echo "not inside a git repo" >&2; exit 1; }
 [[ "$root" == */.worktrees/* ]] && { echo "run sync-workflow.sh from the main checkout, not a worktree" >&2; exit 1; }
 
+# Validate .workflow-ignore before touching anything.
+IGNORED=()
+if [[ -f "$root/.workflow-ignore" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" ]] && continue
+    if [[ "$line" == *..* ]] || ! printf '%s\n' "${SYNC_FILES[@]}" | grep -qxF -- "$line"; then
+      echo "error: .workflow-ignore entry '$line' is not a synced file (must be in SYNC_FILES, no '..'); nothing changed" >&2
+      exit 1
+    fi
+    IGNORED+=("$line")
+  done < "$root/.workflow-ignore"
+fi
+
+if [[ -z "$REF" ]]; then
+  REF="$(git ls-remote --tags --refs --sort=-v:refname "$TEMPLATE_URL" 2>/dev/null | head -n 1 | sed 's|.*refs/tags/||')"
+  [[ -n "$REF" ]] || { echo "no release tag found in $TEMPLATE_URL; use --ref main" >&2; exit 1; }
+fi
+
+current="$(cat "$root/.workflow-version" 2>/dev/null || true)"
+if [[ "$INIT" == 0 && "$REF" != main && "$REF" == "$current" ]]; then
+  echo "up to date $REF"
+  exit 0
+fi
+
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/po-workflow-sync.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
-echo "Cloning template from $TEMPLATE_REPO..."
-git clone --depth 1 --branch "$TEMPLATE_BRANCH" \
-  "https://github.com/$TEMPLATE_REPO.git" "$tmpdir/template" \
-  --quiet
+echo "Cloning template $REF from $TEMPLATE_URL..."
+git clone --depth 1 --branch "$REF" "$TEMPLATE_URL" "$tmpdir/template" --quiet
 
 copy_file() {
-  local src="$tmpdir/template/$1" dst="$root/$1"
+  local src="$tmpdir/template/$1" dst="$root/${2:-$1}"
   mkdir -p "$(dirname "$dst")"
   cp "$src" "$dst"
   # Preserve executable bit for scripts
@@ -98,8 +135,13 @@ done
 
 echo "Syncing workflow files..."
 for f in "${SYNC_FILES[@]}"; do
-  copy_file "$f"
+  if [[ ${#IGNORED[@]} -gt 0 ]] && printf '%s\n' "${IGNORED[@]}" | grep -qxF -- "$f"; then
+    echo "  skipping $f (.workflow-ignore)"
+  else
+    copy_file "$f"
+  fi
 done
+echo "$REF" > "$root/.workflow-version"
 
 if [[ "$INIT" == 1 ]]; then
   echo "Copying init-only files (first-time setup)..."
@@ -110,6 +152,12 @@ if [[ "$INIT" == 1 ]]; then
       copy_file "$f"
     fi
   done
+  # Init-only: a normal sync never edits .github/workflows (GITHUB_TOKEN can't push those).
+  if [[ -f "$root/.github/workflows/sync-workflow.yml" ]]; then
+    echo "  skipping .github/workflows/sync-workflow.yml (already exists)"
+  else
+    copy_file templates/sync-workflow.yml .github/workflows/sync-workflow.yml
+  fi
 fi
 
 # Check for the mattpocock-skills plugin

@@ -1,0 +1,43 @@
+# Workflow sync
+
+Consuming repos pull the workflow from this template's **release tags**, never from `main`. Each consumer gets a weekly sync PR; the owner merges it.
+
+## Release flow (template repo)
+
+1. A batch of PRs merges to `main`.
+2. The foreman proposes the next tag and a one-line summary per merged PR. Use `vMAJOR.MINOR.PATCH`: bump MINOR for new behavior, PATCH for fixes, MAJOR when consumers must change something by hand.
+3. The owner approves.
+4. The owner (or the foreman, once approved) runs:
+   ```bash
+   gh release create v1.4.0 --target main --title v1.4.0 --notes "<summary>"
+   ```
+
+Consumers pick up the new tag on their next weekly run.
+
+## In a consumer
+
+- `bash scripts/sync-workflow.sh` syncs the files in `SYNC_FILES` from the latest tag and writes the tag to `.workflow-version`. At the latest tag it prints `up to date <tag>` and changes nothing.
+- `--ref <tag>` pins a tag; `--ref main` takes unreleased changes (for testing only).
+- `--init` (first setup) also copies the init-only files, including `.github/workflows/sync-workflow.yml` from `templates/sync-workflow.yml`.
+- The session-start hook changes no file. In a clean checkout it prints `workflow <v> is behind <latest>; ...` when a newer tag exists; in a dirty one it prints `workflow sync skipped: dirty checkout`.
+
+## `.workflow-ignore`
+
+A consumer that keeps its own copy of a synced file lists it in `.workflow-ignore`, one path per line, `#` for comments:
+
+```
+# our own hook registration
+.claude/settings.json
+```
+
+Sync prints `skipping <file> (.workflow-ignore)` and leaves that file alone. Every entry must be a path in `SYNC_FILES` with no `..`; otherwise sync refuses with an error and changes nothing.
+
+## Weekly sync PR
+
+`.github/workflows/sync-workflow.yml` runs every Monday (or by hand with `workflow_dispatch`). When a newer tag changes files, it opens one PR, "sync workflow from template <tag>", on branch `chore/workflow-sync`, listing the changed files and flagging any `.claude/settings.json` change. Later runs update the same PR. No change, no PR.
+
+- **Repo setting:** enable Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". It's off by default, and the workflow can't open the PR without it.
+- **No secrets:** the workflow uses only `GITHUB_TOKEN` with `contents: write` and `pull-requests: write`.
+- **Sync PRs run no CI:** PRs opened with `GITHUB_TOKEN` don't trigger other workflows. Check out the branch and run `bash scripts/verify` before merging.
+- **`.github/workflows` changes need a manual PR:** `GITHUB_TOKEN` can't change files under `.github/workflows/`, so sync never touches them. When `templates/sync-workflow.yml` changes, copy it into each consumer by hand in a normal PR.
+- `AGENTS.md` and `scripts/verify` are init-only and project-specific; sync never updates them. Port template changes to them by hand.

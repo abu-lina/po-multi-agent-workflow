@@ -184,6 +184,8 @@ If code review forces a fix:
 
 5. **Re-verify:** a clean rebase reruns nothing. After a conflict resolution, or for a UI lane at a checkpoint, the PO re-verifies and the reviewers rerun (see the Stage 4 edge case).
 
+6. **Release (template repo only):** after a merged batch, propose the next tag to the owner. Consumers sync only from release tags. Flow and details: `docs/agents/sync.md`.
+
 ## Stage 7 — Learning capture
 
 **Lane writes:**
