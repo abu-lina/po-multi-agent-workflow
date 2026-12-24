@@ -47,6 +47,10 @@ check "AC5: inside bash -c is blocked" "$(blocks 'bash -c "rex session rename la
 check "AC5: leading env assignment is blocked" "$(blocks 'FOO=1 REX_SESSION=x rex session rename lane-107')"
 check "AC5: quotes splitting a word are blocked" "$(blocks "r'e'x se\"ss\"ion ren\\ame lane-107")"
 check "AC5: tab and newline separators are blocked" "$(blocks $'rex\tsession \\\n rename lane-107')"
+check "AC5: a redirect glued to rename is blocked" "$(blocks 'rex session rename>/dev/null lane-107')"
+check "AC5: a substitution glued to rename is blocked" "$(blocks 'rex session rename$(true) lane-107')"
+# Known trade-off: the phrase as plain text is blocked too (a false block beats a renamed session).
+check "AC5: the phrase inside a quoted argument is blocked" "$(blocks 'echo "rex session rename"')"
 
 # AC2: the lane brief tells the agent to ignore the Rex hook's rename text
 brief="$(bash -c 'source "$1"; _lane_prompt 107' _ "$LANE_SH" 2>/dev/null)"
@@ -100,6 +104,16 @@ check "AC4: lane start (restart) never renames the session" "$([[ ! -s "$REX_LOG
 out="$(lane_env 'lane_done 7107 --force')"; rc=$?
 check "AC4: lane done succeeds with the stubbed rex (rc=$rc)" "$([[ $rc -eq 0 ]] && echo 1 || { echo "$out" >&2; echo 0; })"
 check "AC4: lane done never renames the session" "$([[ ! -s "$REX_LOG" ]] && echo 1 || echo 0)"
+
+# Fresh lane start: no worktree yet, remote branch already exists in a bare origin.
+git init -q --bare "$tmp/origin.git"
+git -C "$repo" remote add origin "$tmp/origin.git"
+git -C "$repo" push -q origin main main:refs/heads/chore/7108-fresh
+git -C "$repo" fetch -q origin
+: > "$REX_LOG"
+out="$(lane_env 'lane 7108 fresh claude sonnet')"; rc=$?
+check "AC4: fresh lane start succeeds with the stubbed rex (rc=$rc)" "$([[ $rc -eq 0 ]] && echo 1 || { echo "$out" >&2; echo 0; })"
+check "AC4: fresh lane start never renames the session" "$([[ ! -s "$REX_LOG" ]] && echo 1 || echo 0)"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

@@ -13,7 +13,7 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null) || c
 # lane brief carry the rule for that case.
 flat=$(printf '%s' "$cmd" | tr -d "'\"\\\\" | tr -s '[:space:]' ' ')
 flag='( +-[^ ]*( +[^- ][^ ]*)?)*'
-if [[ "$flat" =~ (^|[^[:alnum:]_.-])rex$flag\ +session$flag\ +rename($|[\ \;\&\|\)]) ]]; then
+if [[ "$flat" =~ (^|[^[:alnum:]_.-])rex$flag\ +session$flag\ +rename($|[^[:alnum:]_-]) ]]; then
   echo "Blocked: the session name belongs to the PO; name the pane instead (rex block rename)." >&2
   exit 2
 fi
