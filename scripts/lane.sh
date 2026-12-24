@@ -211,13 +211,15 @@ _lane_alive() {
 }
 
 # Process group of a runner that died (kill -9, OOM) but left claude or a dev server behind.
-# No cwd check: a tool may cd elsewhere. A PID isn't reused while its process group lives,
-# so a dead leader with live members is still the runner's group.
+# A runner that exits removes its pidfile, so one left behind may name a reused PID: the group
+# only counts while some member, such as the orphaned claude, has its cwd in the lane.
 _lane_orphan_group() {
-  local pid
-  pid="$(cat "$(_lane_pidfile "$1")" 2>/dev/null)"
+  local dir="$1" pid
+  pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
   [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) || return 1
   ! kill -0 "$pid" 2>/dev/null && pgrep -g "$pid" > /dev/null || return 1
+  lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' |
+    awk -v d="$dir" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }' || return 1
   printf '%s\n' "$pid"
 }
 
@@ -268,6 +270,10 @@ _lane_bg_launch() {
     return 1
   fi
   pidfile="$(_lane_pidfile "$dir")" || return 1
+  if [[ -L "$pidfile" ]]; then
+    printf 'lane #%s: %s is a symlink; remove it and retry\n' "$issue" "$pidfile" >&2
+    return 1
+  fi
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane.sh" || return 1
   # set -m: the runner leads its own process group, so _lane_bg_stop reaches every descendant.
   set -m
@@ -275,21 +281,39 @@ _lane_bg_launch() {
   nohup bash -c 'source "$1"; shift; _lane_bg_run "$@"' _ "$self" "$issue" "$dir" "$model" "$sid" "$mode" "$prompt" < /dev/null > /dev/null 2>&1 &
   pid=$!
   set +m
-  if ! { mkdir -p "${pidfile%/*}" && printf '%s\n' "$pid" > "$pidfile" &&
+  # rm, then noclobber, so a symlink planted after the check is never written through.
+  if ! { mkdir -p -m 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
     sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
+    rm -f "$pidfile"
     printf 'could not record the runner PID (LANE_PID) for %s; lane stopped\n' "$dir" >&2
     return 1
   fi
 }
 
+# Runner exit: kill what the run left in its group, then remove the pidfile if it is still ours.
+_lane_bg_exit() {
+  local pidfile="$1" p
+  for p in $(pgrep -g $$); do [[ "$p" == "$$" ]] || kill -KILL "$p" 2>/dev/null; done
+  [[ "$(cat "$pidfile" 2>/dev/null)" == "$$" ]] && rm -f "$pidfile"
+}
+
 _lane_bg_run() {
-  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 denied msg
+  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 denied msg pidfile i=0
+  pidfile="$(_lane_pidfile "$dir")" || return 1
+  # Wait for _lane_bg_launch to record this PID, so a fast exit can't leave a stale pidfile.
+  until [[ "$(cat "$pidfile" 2>/dev/null)" == "$$" ]]; do
+    (( i++ < 50 )) || return 1
+    sleep 0.1
+  done
+  # shellcheck disable=SC2064 # expand now: the local is gone when the trap fires
+  trap "_lane_bg_exit $(printf '%q' "$pidfile")" EXIT
   cd "$dir" || return 1
   log="$dir/.lane.log"
-  # Again here: the agent can swap one in after _lane_bg_launch's check. This narrows the
-  # window, it doesn't close it; a FIFO planted after this only hangs the agent's own run.
+  # Again here: the agent can swap one in after _lane_bg_launch's check. This narrows the window,
+  # it doesn't close it: a FIFO planted after this hangs the runner before claude starts, so no
+  # Stop hook runs and no signal follows, and the lane shows running until done.
   [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]] && rm -f "$log"
   [[ -f "$log" ]] && start="$(wc -l < "$log")"
   rm -f .lane-signal-sent
