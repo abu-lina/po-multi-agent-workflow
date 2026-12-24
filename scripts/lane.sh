@@ -151,8 +151,11 @@ _lane_type() {
 
 # A UI issue: a label with ui or frontend as a segment (area:ui, type:ui), or a UI area
 # from docs/agents/skills.md (area:map, area:dashboard, area:admin).
+# Returns 2 when gh fails, so the caller can say the check didn't run.
 _lane_is_ui() {
-  [[ "$(_lane_gh issue view "$1" --json labels --jq '[.labels[].name | select(test("(^|[:/-])(ui|frontend)($|[:/-])") or test("^area:(map|dashboard|admin)$"))] | length > 0')" == true ]]
+  local ui
+  ui="$(_lane_gh issue view "$1" --json labels --jq '[.labels[].name | select(test("(^|[:/-])(ui|frontend)($|[:/-])") or test("^area:(map|dashboard|admin)$"))] | length > 0')" || return 2
+  [[ "$ui" == true ]]
 }
 
 # Model names such as opus, claude-sonnet-4-5 or opus[1m]; never a leading -, which claude would read as a flag.
@@ -175,11 +178,19 @@ _lane_env() {
   grep "^$2=" "$1/.env.lane" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
-# PID of this lane's live background runner. .env.lane is agent-writable, so a PID only
-# counts when its command line is this lane's runner.
+# The runner PID lives in the main checkout's git dir, outside the worktree: LANE_PID in
+# .env.lane is agent-writable and only for display.
+_lane_pidfile() {
+  local git_dir
+  git_dir="$(git -C "${1%/.worktrees/*}" rev-parse --absolute-git-dir)" || return 1
+  printf '%s/lane-pids/%s\n' "$git_dir" "${1##*/}"
+}
+
+# PID of this lane's live background runner. A PID only counts when its command line is
+# this lane's runner, so a reused PID is never taken for it.
 _lane_bg_pid() {
   local dir="$1" pid
-  pid="$(_lane_env "$dir" LANE_PID)"
+  pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   [[ "$(ps -ww -o command= -p "$pid" 2>/dev/null)" == *_lane_bg_run*" $dir "* ]] || return 1
   printf '%s\n' "$pid"
@@ -200,15 +211,21 @@ _lane_alive() {
 }
 
 # Process group of a runner that died (kill -9, OOM) but left claude or a dev server behind.
-# LANE_PID is agent-writable, so the group only counts when every member's cwd is in the lane.
+# A tool may cd elsewhere; one member in the lane is enough to rule out a reused PID.
 _lane_orphan_group() {
   local dir="$1" pid cwds
-  pid="$(_lane_env "$dir" LANE_PID)"
+  pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   cwds="$(lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
-  [[ -n "$cwds" ]] || return 1
-  awk -v d="$dir" '$0 != d && index($0, d "/") != 1 { bad = 1 } END { exit bad }' <<< "$cwds" || return 1
+  awk -v d="$dir" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }' <<< "$cwds" || return 1
   printf '%s\n' "$pid"
+}
+
+# The runner or orphan group leader, its descendants and its group.
+_lane_bg_procs() {
+  local pid
+  pid="$(_lane_bg_pid "$1")" || pid="$(_lane_orphan_group "$1")" || return 0
+  printf '%s\n' "$pid"; _lane_tree "$pid"; pgrep -g "$pid"
 }
 
 # The runner leads its own process group (_lane_bg_launch). Kill by group and by tree,
@@ -244,7 +261,13 @@ _lane_bg_state() {
 
 # Detached runner: claude -p, then report an exit without a signal or with a denied tool.
 _lane_bg_launch() {
-  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid
+  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid pidfile log="$2/.lane.log"
+  # The agent can plant a FIFO (the runner's >> would block) or a symlink (it would append through it).
+  if [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]]; then
+    printf 'lane #%s: %s is not a regular file; remove it and retry\n' "$issue" "$log" >&2
+    return 1
+  fi
+  pidfile="$(_lane_pidfile "$dir")" || return 1
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane.sh" || return 1
   # set -m: the runner leads its own process group, so _lane_bg_stop reaches every descendant.
   set -m
@@ -252,7 +275,8 @@ _lane_bg_launch() {
   nohup bash -c 'source "$1"; shift; _lane_bg_run "$@"' _ "$self" "$issue" "$dir" "$model" "$sid" "$mode" "$prompt" < /dev/null > /dev/null 2>&1 &
   pid=$!
   set +m
-  if ! { sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
+  if ! { mkdir -p "${pidfile%/*}" && printf '%s\n' "$pid" > "$pidfile" &&
+    sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
     printf 'could not write LANE_PID to %s/.env.lane; lane stopped\n' "$dir" >&2
@@ -299,8 +323,11 @@ _lane_open() {
     _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
     return
   fi
-  _lane_is_ui "$issue" &&
-    printf 'warning: #%s is a UI issue; a background lane has no dev-server pane and no ui-taste gate\n' "$issue" >&2
+  _lane_is_ui "$issue"
+  case $? in
+    0) printf 'warning: #%s is a UI issue; a background lane has no dev-server pane and no ui-taste gate\n' "$issue" >&2 ;;
+    2) printf 'warning: UI check failed for #%s (gh error); if it is a UI issue, a background lane has no dev-server pane and no ui-taste gate\n' "$issue" >&2 ;;
+  esac
   sid="$(uuidgen)" && sid="$(tr '[:upper:]' '[:lower:]' <<< "$sid")" && [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] ||
     { printf 'uuidgen failed; lane #%s not started\n' "$issue" >&2; return 1; }
   printf 'LANE_MODE=background\nLANE_SESSION_ID=%s\nLANE_MODEL=%s\n' "$sid" "$model" >> "$dir/.env.lane" ||
@@ -563,8 +590,16 @@ lane_log() {
   [[ -f "$dir/.lane.log" && ! -L "$dir/.lane.log" ]] || { printf 'lane #%s has no regular .lane.log\n' "$issue" >&2; return 1; }
   # The agent can write .lane.log directly. Cap each line at 500 bytes and the output at 64 KB,
   # drop invalid UTF-8, then strip C0 (but tab and newline), DEL and C1 (U+0080-U+009F).
-  tail -n "$lines" "$dir/.lane.log" | LC_ALL=C cut -b 1-500 | head -c 65536 | iconv -c -f UTF-8 -t UTF-8 |
+  _lane_log_read "$dir/.lane.log" "$lines" | LC_ALL=C cut -b 1-500 | head -c 65536 | iconv -c -f UTF-8 -t UTF-8 |
     LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed $'s/\xc2[\x80-\x9f]//g'
+}
+
+# tail -n of a regular file only. The agent can swap the file after lane_log's check, so open
+# once and check the open descriptor: O_NONBLOCK so a FIFO can't block, O_NOFOLLOW so a symlink fails.
+_lane_log_read() {
+  # shellcheck disable=SC2016 # perl variables
+  perl -MFcntl -e 'my $f; sysopen($f, $ARGV[0], O_RDONLY | O_NONBLOCK | O_NOFOLLOW) && -f $f or exit 1;
+    open(STDIN, "<&", $f) or exit 1; exec "tail", "-n", $ARGV[1]' "$1" "$2"
 }
 
 # Create and populate the worktree for a lane whose remote branch already exists.
@@ -645,7 +680,15 @@ lane_done() {
       [[ -n "$(git -C "$root" log "origin/$branch..$branch" --oneline)" ]] && { echo "$dir has unpushed commits" >&2; return 1; }
     fi
   fi
-  # Stop the runner before the port check: a dev server the lane started holds the port.
+  # Check the port before stopping the runner, so a refusal leaves the lane running.
+  # The lane's own dev server doesn't count; it stops with the runner.
+  if [[ "$force" != "--force" ]]; then
+    local procs p
+    procs="$(_lane_bg_procs "$dir")"
+    for p in $(lsof -t -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null); do
+      grep -qx "$p" <<< "$procs" || { echo "a process still listens on :$port" >&2; return 1; }
+    done
+  fi
   _lane_bg_stop "$dir"
   if [[ "$force" != "--force" ]] && lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
     echo "a process still listens on :$port" >&2
@@ -662,6 +705,7 @@ lane_done() {
     echo "could not remove git worktree $dir" >&2
     cleanup_failed=1
   fi
+  rm -f "$(_lane_pidfile "$dir")"
   if ! git worktree prune; then
     echo "could not prune git worktrees" >&2
     cleanup_failed=1

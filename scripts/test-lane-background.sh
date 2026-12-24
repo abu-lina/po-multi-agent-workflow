@@ -308,6 +308,7 @@ rm -f "$(wt 104-delta)/.lane.log"; ln -s "$T/victim" "$(wt 104-delta)/.lane.log"
 lane reply 104 "again" > /dev/null
 wait_bg 104-delta
 check "AC5: the runner never appends through a symlinked .lane.log" "$(yes_if [ "$(cat "$T/victim")" == orig ])"
+rm -f "$(wt 104-delta)/.lane.log"  # #96: reply now refuses it, so it stays
 
 # AC13: the runner's stdin is /dev/null; a failed LANE_PID write kills the runner and fails start
 mock_reset
