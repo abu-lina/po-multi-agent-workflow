@@ -347,7 +347,7 @@ _lane_bg_run() {
   # No terminal prompt may hang a headless run: git fails instead of asking, stdin is empty.
   # An ssh command the user set wins: GIT_SSH_COMMAND overrides GIT_SSH and core.sshCommand.
   local ssh=()
-  [[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ]] && ! git config core.sshCommand > /dev/null &&
+  [[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ]] && [[ -z "$(git config core.sshCommand)" ]] &&
     ssh=(GIT_SSH_COMMAND="ssh -o BatchMode=yes")
   started=$SECONDS
   env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \

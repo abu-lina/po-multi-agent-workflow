@@ -751,6 +751,9 @@ check "#117 AC6: with GIT_SSH set the runner sets no GIT_SSH_COMMAND" "$(yes_if 
 git -C "$repo" config core.sshCommand 'ssh -i /k'
 check "#117 AC6: with core.sshCommand set the runner sets no GIT_SSH_COMMAND" "$(yes_if [ "$(ssh_env)" == unset ])"
 git -C "$repo" config --unset core.sshCommand
+git -C "$repo" config core.sshCommand ''
+check "#117 AC6: an empty core.sshCommand still gets BatchMode" "$(yes_if [ "$(ssh_env)" == 'ssh -o BatchMode=yes' ])"
+git -C "$repo" config --unset core.sshCommand
 check "#117 AC6: with no ssh command set the runner adds BatchMode" "$(yes_if [ "$(ssh_env)" == 'ssh -o BatchMode=yes' ])"
 check "#117 AC6: GIT_ASKPASS is /usr/bin/false" "$(yes_if grep -qx 'GIT_ASKPASS=/usr/bin/false' "$mock/claude.env.$(cat "$mock/claude.calls")")"
 
@@ -762,6 +765,15 @@ out="$(lane reply 101 "work")"; rc=$?
 wait_bg 101-alpha
 check "#117 AC7: a matching process outside the lane doesn't block reply" "$(yes_if bash -c '[[ $1 -eq 0 ]] && grep -qi resumed <<< "$2"' _ "$rc" "$out")"
 kill "$opid" 2>/dev/null
+# A claude resumed by hand in the worktree after a clean exit: no runner group, cwd in the lane.
+mock_reset
+(cd "$(wt 101-alpha)" && exec bash -c 'sleep 30; :' claude --resume "$sid") & hpid=$!
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane reply 101 "work")"; rc=$?
+check "#117 AC7: a claude resumed by hand in the lane blocks reply, naming it" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qw -- "$3" <<< "$2"' _ "$rc" "$out" "$hpid")"
+check "#117 AC7: no second --resume starts beside a hand-resumed claude" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+kill "$hpid" 2>/dev/null
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
