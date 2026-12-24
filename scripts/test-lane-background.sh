@@ -576,7 +576,7 @@ touch "$mock/cdtmp"
 lane start 101 --background > /dev/null; cpid="$(pid_file cdtmp.pid)"; wait_bg 101-alpha
 rm -f "$mock/cdtmp"
 lane start 101 --background > /dev/null; wait_bg 101-alpha
-check "#96 AC5: restart reaps a group whose only member is outside the lane" "$(yes_if gone "$cpid")"
+check "#96 AC5: a group member outside the lane is reaped when the runner exits" "$(yes_if gone "$cpid")"
 kill -9 "$cpid" 2>/dev/null
 mock_reset
 lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
@@ -629,6 +629,14 @@ check "#96 AC9: start --background refuses a symlinked pidfile" \
 check "#96 AC9: no claude runs with a symlinked pidfile" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
 check "#96 AC9: nothing is written through a symlinked pidfile" "$(yes_if [ "$(cat "$T/victim3")" == orig ])"
 rm -f "$pids/101-alpha"
+chmod 755 "$pids"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC9: start --background sets an existing .git/lane-pids to mode 700" "$(yes_if [ "$(stat -f %Lp "$pids")" == 700 ])"
+mv "$pids" "$T/pids-real"; ln -s "$T/pids-real" "$pids"
+out="$(lane start 101 --background)"; rc=$?
+check "#96 AC9: start --background refuses a symlinked .git/lane-pids" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi symlink <<< "$2"' _ "$rc" "$out")"
+rm -f "$pids"; mv "$T/pids-real" "$pids"
 
 # #96 AC10: the comment at the runner's .lane.log open says a late FIFO hangs the runner with no signal
 check "#96 AC10: the .lane.log comment says a FIFO hangs the runner before claude starts, lane shows running" \
