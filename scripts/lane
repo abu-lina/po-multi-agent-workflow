@@ -25,8 +25,10 @@ case "$command" in
   start) lane "$@" ;;
   done) lane_done "$@" ;;
   register) lane_register "$@" ;;
+  reply) lane_reply "$@" ;;
+  log) lane_log "$@" ;;
   *)
-    printf 'usage: scripts/lane {status|start <issue> <slug> [claude] [model]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
+    printf 'usage: scripts/lane {status|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
     exit 2
     ;;
 esac
