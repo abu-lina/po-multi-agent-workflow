@@ -674,7 +674,7 @@ lane_done() {
   echo "lane #$issue removed"
 }
 
-# MAIN column: "-" up to date, "BEHIND <n>", "CONFLICT" if a trial merge conflicts, "?" without origin/main.
+# MAIN column: "-" up to date, "BEHIND <n>", "CONFLICT" if a trial merge conflicts, "?" when it can't tell.
 # Read-only: merge-tree writes loose objects but no ref, index or worktree; nothing fetches.
 _lane_main_sync() {
   local root="$1" ref="refs/heads/$2" behind rc
@@ -682,7 +682,12 @@ _lane_main_sync() {
   [[ "$behind" == 0 ]] && { echo "-"; return; }
   git -C "$root" merge-tree --write-tree refs/remotes/origin/main "$ref" > /dev/null 2>&1
   rc=$?
-  if [[ "$rc" == 1 ]]; then echo CONFLICT; else echo "BEHIND $behind"; fi
+  # shortcut: one trial merge, not a per-commit replay; a rebase can still conflict on an intermediate commit.
+  case "$rc" in
+    0) echo "BEHIND $behind" ;;
+    1) echo CONFLICT ;;
+    *) echo "?" ;;
+  esac
 }
 
 lane_status() {
@@ -710,7 +715,7 @@ lane_status() {
           mode=pane
           [[ "$(_lane_env "$worktree" LANE_MODE)" == background ]] && mode="background:$(_lane_bg_state "$worktree")"
           if [[ -z "$branch" ]]; then
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-" "$signal" "$mode" "-"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-" "$signal" "$mode" "?"
           else
             pr_info="$(_lane_gh pr view "$branch" --json state,statusCheckRollup 2>/dev/null)"
             if [[ -n "$pr_info" ]]; then
