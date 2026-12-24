@@ -16,13 +16,14 @@ T="$(cd "$(mktemp -d)" && pwd -P)"  # git worktree list prints the resolved /pri
 bin="$T/bin"; mock="$T/mock"; repo="$T/repo"; origin="$T/origin.git"
 mkdir -p "$bin" "$mock"
 cleanup() {
-  # Kill any runner a failed test left behind.
+  # Kill any runner a failed test left behind. Read the trusted pidfiles: the #96 AC1 tests forge
+  # LANE_PID=1 in .env.lane, and kill -9 -1 would kill every process the user owns.
   local f pid
-  for f in "$repo"/.worktrees/*/.env.lane; do
-    pid="$(grep '^LANE_PID=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-)"
-    [[ "$pid" =~ ^[0-9]+$ ]] && { pkill -P "$pid" 2>/dev/null; kill -9 -- "-$pid" "$pid" 2>/dev/null; }
+  for f in "$repo"/.git/lane-pids/*; do
+    pid="$(cat "$f" 2>/dev/null)"
+    [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) && { pkill -P "$pid" 2>/dev/null; kill -9 -- "-$pid" "$pid" 2>/dev/null; }
   done
-  for f in "$mock"/stubborn.pid "$mock"/listen.pid; do [[ -s "$f" ]] && kill -9 "$(cat "$f")" 2>/dev/null; done
+  for f in "$mock"/stubborn.pid "$mock"/listen.pid "$mock"/cdtmp.pid "$mock"/nc.pid; do [[ -s "$f" ]] && kill -9 "$(cat "$f")" 2>/dev/null; done
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -53,6 +54,7 @@ cat > "$bin/gh" <<'STUB'
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$1 $2" in
   "issue view")
+    [[ -f "$MOCK_DIR/ghfail" ]] && exit 1
     [[ -f "$MOCK_DIR/ghsleep" ]] && sleep 1
     f="$MOCK_DIR/labels-$3.json"; [[ -f "$f" ]] || f="$MOCK_DIR/labels-default.json"
     prev=""; q="."
@@ -74,6 +76,8 @@ echo '{"type":"system","subtype":"init"}'
 # A descendant that ignores SIGTERM, and one holding the lane's dev-server port.
 if [[ -f "$MOCK_DIR/stubborn" ]]; then bash -c 'trap "" TERM; while :; do sleep 1; done' & echo $! > "$MOCK_DIR/stubborn.pid"; fi
 if [[ -f "$MOCK_DIR/listen" ]]; then nc -l "$(grep -m1 '^PORT=' .env.lane | cut -d= -f2)" > /dev/null 2>&1 & echo $! > "$MOCK_DIR/listen.pid"; fi
+# A tool process that left the lane directory.
+if [[ -f "$MOCK_DIR/cdtmp" ]]; then (cd /tmp && exec sleep 30) & echo $! > "$MOCK_DIR/cdtmp.pid"; fi
 # Background sleep: a grandchild of the runner, like a dev server claude starts.
 if [[ -f "$MOCK_DIR/sleep" ]]; then sleep "$(cat "$MOCK_DIR/sleep")" & echo $! > "$MOCK_DIR/sleep.pid"; wait; fi
 denials='[]'
@@ -109,7 +113,7 @@ last_argv() { cat "$mock/claude.argv.$(cat "$mock/claude.calls")"; }
 sent() { grep -qxF -- "send -s ${2:-ses1} -b ${3:-blk1} $1" "$REX_LOG"; }
 splits() { grep -c '^split ' "$REX_LOG"; }
 mock_reset() {
-  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,stubborn,stubborn.pid,listen,listen.pid}
+  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,ghfail,stubborn,stubborn.pid,listen,listen.pid,cdtmp,cdtmp.pid}
   : > "$REX_LOG"
 }
 # Wait (5 s max) for a PID file the stub writes, then print the PID.
@@ -305,6 +309,7 @@ rm -f "$(wt 104-delta)/.lane.log"; ln -s "$T/victim" "$(wt 104-delta)/.lane.log"
 lane reply 104 "again" > /dev/null
 wait_bg 104-delta
 check "AC5: the runner never appends through a symlinked .lane.log" "$(yes_if [ "$(cat "$T/victim")" == orig ])"
+rm -f "$(wt 104-delta)/.lane.log"  # #96: reply now refuses it, so it stays
 
 # AC13: the runner's stdin is /dev/null; a failed LANE_PID write kills the runner and fails start
 mock_reset
@@ -475,6 +480,167 @@ for doc in lane.md foreman.md; do
     check "AC12: docs/agents/$doc documents $term" "$(yes_if grep -qF -- "$term" "$f")"
   done
 done
+
+# #96: hardening after the #91 audit. Lanes open here: 102-beta, 103-gamma.
+mock_reset
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha
+
+# #96 AC1: a forged LANE_PID in .env.lane doesn't hide the real runner
+mock_reset
+echo 30 > "$mock/sleep"
+lane start 101 --background > /dev/null
+rpid="$(env_get 101-alpha LANE_PID)"; sleep_pid > /dev/null
+echo "LANE_PID=1" >> "$(wt 101-alpha)/.env.lane"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane reply 101 "forged")"; rc=$?
+sleep 0.3
+check "#96 AC1: reply refuses while the real runner runs, despite a forged LANE_PID" \
+  "$(yes_if bash -c '[[ $1 -ne 0 && $2 -eq $3 ]]' _ "$rc" "$(cat "$mock/claude.calls")" "$calls_before")"
+echo "LANE_PID=1" >> "$(wt 101-alpha)/.env.lane"
+lane start 101 --background > /dev/null
+check "#96 AC1: restart stops the real runner, despite a forged LANE_PID" "$(yes_if gone "$rpid")"
+rpid="$(env_get 101-alpha LANE_PID)"; spid="$(sleep_pid)"
+echo "LANE_PID=1" >> "$(wt 101-alpha)/.env.lane"
+lane 'done' 101 --force > /dev/null 2>&1
+check "#96 AC1: done --force stops the real runner, despite a forged LANE_PID" \
+  "$(yes_if bash -c 'gone() { local i=0; while kill -0 "$1" 2>/dev/null && (( i < 30 )); do sleep 0.1; i=$((i + 1)); done; ! kill -0 "$1" 2>/dev/null; }; gone "$1" && gone "$2"' _ "$rpid" "$spid")"
+mock_reset
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
+
+# #96 AC2: start --background and reply refuse a .lane.log that isn't a regular file
+log="$(wt 101-alpha)/.lane.log"
+for kind in fifo symlink; do
+  mock_reset
+  rm -f "$log"
+  if [[ "$kind" == fifo ]]; then mkfifo "$log"; else echo orig > "$T/victim2"; ln -s "$T/victim2" "$log"; fi
+  calls_before="$(cat "$mock/claude.calls")"
+  out="$(lane start 101 --background)"; rc=$?
+  check "#96 AC2: start --background refuses a $kind .lane.log" \
+    "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qF ".lane.log" <<< "$2"' _ "$rc" "$out")"
+  out="$(lane reply 101 "go")"; rc=$?
+  check "#96 AC2: reply refuses a $kind .lane.log" \
+    "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qF ".lane.log" <<< "$2"' _ "$rc" "$out")"
+  sleep 0.3
+  check "#96 AC2: no claude runs with a $kind .lane.log" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+  pkill -f "_lane_bg_run .*$(wt 101-alpha) " 2>/dev/null  # red-phase runners stuck on the FIFO
+done
+rm -f "$log"
+
+# #96 AC3: the log reader checks the opened descriptor, so a swapped-in FIFO or symlink can't hang it or leak
+# Run with a 3 s watchdog; prints "timeout" if the reader hung.
+read_log() {
+  bash -c 'source "$1"; _lane_log_read "$2" 50' _ "$SCRIPTS/lane.sh" "$1" > "$T/read.out" 2>/dev/null & local p=$! i=0
+  while kill -0 "$p" 2>/dev/null && (( i < 30 )); do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$p" 2>/dev/null; then kill -9 "$p"; echo timeout; else cat "$T/read.out"; fi
+}
+printf 'one\ntwo\n' > "$log"
+check "#96 AC3: the log reader prints a regular .lane.log" "$(yes_if grep -qx two <<< "$(read_log "$log")")"
+rm -f "$log"; mkfifo "$log"
+check "#96 AC3: the log reader prints nothing from a FIFO and doesn't hang" "$(yes_if [ -z "$(read_log "$log")" ])"
+rm -f "$log"; echo SECRET > "$T/secret2"; ln -s "$T/secret2" "$log"
+check "#96 AC3: the log reader prints nothing through a symlink" "$(yes_if [ -z "$(read_log "$log")" ])"
+rm -f "$log"
+
+# #96 AC4: done refuses before stopping the runner when another process holds the port
+mock_reset
+echo 30 > "$mock/sleep"
+lane start 101 --background > /dev/null
+rpid="$(env_get 101-alpha LANE_PID)"; sleep_pid > /dev/null
+port="$(env_get 101-alpha PORT)"
+nc -l "$port" > /dev/null 2>&1 & echo $! > "$mock/nc.pid"
+i=0; until lsof -nP -iTCP:"$port" -sTCP:LISTEN > /dev/null 2>&1 || (( i >= 50 )); do sleep 0.1; i=$((i + 1)); done
+out="$(lane 'done' 101)"; rc=$?
+check "#96 AC4: done refuses when another process holds the port" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q "still listens" <<< "$2"' _ "$rc" "$out")"
+check "#96 AC4: the refused done leaves the runner running" "$(yes_if running "$rpid")"
+kill -9 "$(cat "$mock/nc.pid")" 2>/dev/null
+
+# #96 AC5: done and restart reap a killed runner's group when a tool process left the lane dir
+mock_reset
+echo 30 > "$mock/sleep"; touch "$mock/cdtmp"
+lane start 101 --background > /dev/null
+rpid="$(env_get 101-alpha LANE_PID)"; cpid="$(pid_file cdtmp.pid)"; rm -f "$mock/cdtmp.pid"
+kill -9 "$rpid"; gone "$rpid"
+lane start 101 --background > /dev/null
+check "#96 AC5: restart reaps an orphan that changed directory" "$(yes_if gone "$cpid")"
+kill -9 "$cpid" 2>/dev/null
+rpid="$(env_get 101-alpha LANE_PID)"; cpid="$(pid_file cdtmp.pid)"
+kill -9 "$rpid"; gone "$rpid"
+lane 'done' 101 --force > /dev/null 2>&1
+check "#96 AC5: done reaps an orphan that changed directory" "$(yes_if gone "$cpid")"
+kill -9 "$cpid" 2>/dev/null
+# Every member left the lane: the runner and claude exit, only the tool in /tmp remains.
+mock_reset
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
+touch "$mock/cdtmp"
+lane start 101 --background > /dev/null; cpid="$(pid_file cdtmp.pid)"; wait_bg 101-alpha
+rm -f "$mock/cdtmp"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC5: a group member outside the lane is reaped when the runner exits" "$(yes_if gone "$cpid")"
+kill -9 "$cpid" 2>/dev/null
+mock_reset
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
+
+# #96 AC6: advisor.md names the lane limit; foreman.md covers the reply lock
+f="$SCRIPTS/../docs/agents/advisor.md"
+check "#96 AC6: advisor.md says \"the lane limit\", not \"3-lane\"" \
+  "$(yes_if bash -c 'grep -q "the lane limit" "$1" && ! grep -q "3-lane" "$1"' _ "$f")"
+f="$SCRIPTS/../docs/agents/foreman.md"
+check "#96 AC6: foreman.md mentions .lane-reply.lock and removing it after a crash" \
+  "$(yes_if bash -c 'grep -F ".lane-reply.lock" "$1" | grep -qi "crash"' _ "$f")"
+
+# #96 AC7: a gh error during the UI check warns instead of staying silent
+mock_reset
+touch "$mock/ghfail"
+out="$(lane start 101 alpha claude opus --background)"; wait_bg 101-alpha
+check "#96 AC7: start --background warns when the UI check fails" "$(yes_if grep -qi 'UI check failed' <<< "$out")"
+rm -f "$mock/ghfail"
+
+# #96 AC8: the runner removes its pidfile when it exits; a stale pidfile never kills an unrelated group
+pids="$repo/.git/lane-pids"
+mock_reset
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: a runner that exits normally removes its pidfile" "$(yes_if [ ! -e "$pids/101-alpha" ])"
+echo 1 > "$mock/rc"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: a runner that exits with an error removes its pidfile" "$(yes_if [ ! -e "$pids/101-alpha" ])"
+mock_reset
+# An unrelated group outside the lane whose leader has exited: the shape of a reused runner PID.
+(cd /tmp && set -m && bash -c 'sleep 30 & echo $! > "$1"' _ "$mock/unrel.pid" &)
+upid="$(pid_file unrel.pid)"; ugid="$(ps -o pgid= -p "$upid" | tr -d ' ')"
+echo "$ugid" > "$pids/101-alpha"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: restart leaves an unrelated group named by a stale pidfile alone" "$(yes_if running "$upid")"
+echo "$ugid" > "$pids/101-alpha"
+lane 'done' 101 --force > /dev/null 2>&1
+check "#96 AC8: done leaves an unrelated group named by a stale pidfile alone" "$(yes_if running "$upid")"
+kill -9 "$upid" 2>/dev/null
+
+# #96 AC9: lane-pids is created with mode 700; a symlink at the pidfile path makes start refuse
+mock_reset
+rm -rf "$pids"
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha
+check "#96 AC9: start --background creates .git/lane-pids with mode 700" "$(yes_if [ "$(stat -f %Lp "$pids")" == 700 ])"
+echo orig > "$T/victim3"; rm -f "$pids/101-alpha"; ln -s "$T/victim3" "$pids/101-alpha"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane start 101 --background)"; rc=$?
+check "#96 AC9: start --background refuses a symlinked pidfile" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi symlink <<< "$2"' _ "$rc" "$out")"
+check "#96 AC9: no claude runs with a symlinked pidfile" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+check "#96 AC9: nothing is written through a symlinked pidfile" "$(yes_if [ "$(cat "$T/victim3")" == orig ])"
+rm -f "$pids/101-alpha"
+chmod 755 "$pids"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC9: start --background sets an existing .git/lane-pids to mode 700" "$(yes_if [ "$(stat -f %Lp "$pids")" == 700 ])"
+mv "$pids" "$T/pids-real"; ln -s "$T/pids-real" "$pids"
+out="$(lane start 101 --background)"; rc=$?
+check "#96 AC9: start --background refuses a symlinked .git/lane-pids" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi symlink <<< "$2"' _ "$rc" "$out")"
+rm -f "$pids"; mv "$T/pids-real" "$pids"
+
+# #96 AC10: the comment at the runner's .lane.log open says a late FIFO hangs the runner with no signal
+check "#96 AC10: the .lane.log comment says a FIFO hangs the runner before claude starts, lane shows running" \
+  "$(yes_if bash -c 'grep -q "hangs the runner before claude starts" "$1" && grep -q "shows running until done" "$1"' _ "$SCRIPTS/lane.sh")"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
