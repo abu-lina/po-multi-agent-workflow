@@ -16,11 +16,11 @@ stub="$T/bin"; mkdir -p "$stub"
 cat > "$stub/shellcheck" <<EOF
 #!/bin/bash
 printf '%s\n' "\$@" > "$T/args"
-exit "\$(cat "$T/rc")"
+exit "\$(< "$T/rc")"
 EOF
 chmod +x "$stub/shellcheck"
-# /usr/bin:/bin has bash and coreutils but no shellcheck.
-run_lint() { (cd "$ROOT" && PATH="$1:/usr/bin:/bin" bash "$LINT" 2>&1); }
+# PATH holds only the stub dir (or nothing): /usr/bin has shellcheck on Linux. The script needs only builtins.
+run_lint() { (cd "$ROOT" && PATH="$1" "$BASH" "$LINT" 2>&1); }
 
 # AC1: no SC2174 in lane.sh (mode 700 is covered by the #96 AC9 tests in test-lane-background.sh)
 if command -v shellcheck > /dev/null; then
@@ -35,10 +35,9 @@ check "AC2: scripts/verify runs scripts/lint-shell.sh" \
   "$(yes_if grep -qx 'bash scripts/lint-shell.sh' "$ROOT/scripts/verify")"
 
 echo 0 > "$T/rc"; rm -f "$T/args"
-out="$(run_lint "$stub")"; rc=$?
+run_lint "$stub" > /dev/null; rc=$?
 check "AC2: lint passes when shellcheck reports nothing" "$(yes_if [ "$rc" -eq 0 ])"
-check "AC2: lint runs shellcheck at warning level" "$(yes_if grep -qx -- '-S' "$T/args")"
-check "AC2: lint runs shellcheck at warning level (severity)" "$(yes_if grep -qx -- 'warning' "$T/args")"
+check "AC2: lint runs shellcheck at warning level" "$(yes_if bash -c 'grep -A1 -x -- -S "$1" | grep -qx warning' _ "$T/args")"
 missing=""
 for f in scripts/lane.sh scripts/lane scripts/sync-workflow.sh "$ROOT"/scripts/hooks/*.sh "$ROOT"/.claude/hooks/*.sh; do
   f="${f#"$ROOT"/}"
