@@ -261,8 +261,9 @@ check "#113 AC1 sync copies .claude/hooks/no-session-rename.sh and makes it exec
 
 # --- #113 AC3: --worktree syncs a lane worktree; without it sync refuses and names the flag ---
 c="$(new_consumer i113-ac3)"
-git -C "$c" worktree add -q -b lane "$c/.worktrees/1-lane" 2>/dev/null
 wt="$c/.worktrees/1-lane"
+git -C "$c" worktree add -q -b lane "$wt"
+check "#113 AC3 fixture: lane worktree exists" "$([[ -f "$wt/.git" ]] && echo 1 || echo 0)"
 out="$(run_sync "$wt")"; rc=$?
 check "#113 AC3 without --worktree sync refuses in a worktree and names --worktree" \
   "$([[ $rc -ne 0 ]] && grep -qF 'run sync-workflow.sh from the main checkout, not a worktree' <<<"$out" && grep -qF -- '--worktree' <<<"$out" && echo 1 || echo 0)"
@@ -276,7 +277,7 @@ check "#113 AC3 the session-start hook never passes --worktree" \
 
 # --- #113 AC4: docs explain updating an open sync PR branch from a lane ---
 check "#113 AC4 docs/agents/sync.md explains updating a sync PR branch from a lane with a template clone at the tag" \
-  "$(grep -qF 'git clone --depth 1 --branch' <<<"$doc" && grep -qF 'sync-workflow.sh --worktree' <<<"$doc" && grep -qi 'older' <<<"$doc" && echo 1 || echo 0)"
+  "$(grep -qF 'git clone --depth 1 --branch' <<<"$doc" && grep -qF 'sync-workflow.sh --worktree' <<<"$doc" && grep -qF 'is older than the tag you want' <<<"$doc" && echo 1 || echo 0)"
 
 # --- AC9: wired into scripts/verify ---
 check "AC9 scripts/verify runs this test" "$(grep -qF 'tests/scripts/sync-workflow-release.test.sh' "$ROOT/scripts/verify" && echo 1 || echo 0)"
