@@ -101,7 +101,13 @@ cat > "$bin/uuidgen" <<'STUB'
 [[ -f "$MOCK_DIR/uuidfail" ]] && exit 1
 exec /usr/bin/uuidgen "$@"
 STUB
-chmod +x "$bin/rex" "$bin/gh" "$bin/claude" "$bin/sed" "$bin/uuidgen"
+# sleep fails at once for the duration in $MOCK_DIR/sleepfail, like a sleep that gets an error.
+cat > "$bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+[[ -f "$MOCK_DIR/sleepfail" && "$1" == "$(cat "$MOCK_DIR/sleepfail")" ]] && exit 1
+exec /bin/sleep "$@"
+STUB
+chmod +x "$bin/rex" "$bin/gh" "$bin/claude" "$bin/sed" "$bin/uuidgen" "$bin/sleep"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:infra"}]}' > "$mock/labels-default.json"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:ui"}]}' > "$mock/labels-103.json"
 
@@ -115,7 +121,7 @@ last_argv() { cat "$mock/claude.argv.$(cat "$mock/claude.calls")"; }
 sent() { grep -qxF -- "send -s ${2:-ses1} -b ${3:-blk1} $1" "$REX_LOG"; }
 splits() { grep -c '^split ' "$REX_LOG"; }
 mock_reset() {
-  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,ghfail,stubborn,stubborn.pid,listen,listen.pid,cdtmp,cdtmp.pid}
+  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,ghfail,stubborn,stubborn.pid,listen,listen.pid,cdtmp,cdtmp.pid,sleepfail}
   : > "$REX_LOG"
 }
 # Wait (5 s max) for a PID file the stub writes, then print the PID.
@@ -715,6 +721,47 @@ kill -9 -- "-$rpid" 2>/dev/null
 # #117 AC4: lane.md documents LANE_TIMEOUT and the orphan refusal
 check "#117 AC4: lane.md documents LANE_TIMEOUT" "$(yes_if grep -qF LANE_TIMEOUT "$SCRIPTS/../docs/agents/lane.md")"
 check "#117 AC4: lane.md documents the orphan refusal" "$(yes_if grep -qi 'orphan' "$SCRIPTS/../docs/agents/lane.md")"
+
+# #117 AC5: LANE_TIMEOUT above 7 days, zero or not a number is refused; a failed sleep never kills
+for t in 604801 0 abc 99999999999999999999; do
+  mock_reset
+  calls_before="$(cat "$mock/claude.calls")"
+  out="$(LANE_TIMEOUT="$t" lane reply 101 "work")"; rc=$?
+  check "#117 AC5: LANE_TIMEOUT=$t is refused, naming the limit" \
+    "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q LANE_TIMEOUT <<< "$2" && grep -q 604800 <<< "$2"' _ "$rc" "$out")"
+  check "#117 AC5: no claude runs with LANE_TIMEOUT=$t" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+done
+mock_reset
+echo 3 > "$mock/sleep"; echo 7 > "$mock/sleepfail"; echo 'handoff: survived' > "$mock/signal"
+LANE_TIMEOUT=7 lane reply 101 "work" > /dev/null
+wait_bg 101-alpha
+check "#117 AC5: a failed watchdog sleep doesn't kill the lane" "$(yes_if sent 'Lane #101: handoff: survived')"
+check "#117 AC5: a failed watchdog sleep reports no exit or timeout" "$(yes_if not grep -qE 'lane process exited|lane timed out' "$REX_LOG")"
+
+# #117 AC6: the runner keeps an ssh command the user set; GIT_ASKPASS is /usr/bin/false
+# Runs a reply with only the given ssh settings in the environment, prints claude's GIT_SSH_COMMAND.
+ssh_env() {
+  mock_reset
+  (unset GIT_SSH_COMMAND GIT_SSH; (( $# )) && export "$@"; lane reply 101 "work" > /dev/null)
+  wait_bg 101-alpha
+  sed -n 's/^GIT_SSH_COMMAND=//p' "$mock/claude.env.$(cat "$mock/claude.calls")"
+}
+check "#117 AC6: a set GIT_SSH_COMMAND is kept as is" "$(yes_if [ "$(ssh_env GIT_SSH_COMMAND='ssh -i /k')" == 'ssh -i /k' ])"
+check "#117 AC6: with GIT_SSH set the runner sets no GIT_SSH_COMMAND" "$(yes_if [ "$(ssh_env GIT_SSH=/usr/bin/ssh)" == unset ])"
+git -C "$repo" config core.sshCommand 'ssh -i /k'
+check "#117 AC6: with core.sshCommand set the runner sets no GIT_SSH_COMMAND" "$(yes_if [ "$(ssh_env)" == unset ])"
+git -C "$repo" config --unset core.sshCommand
+check "#117 AC6: with no ssh command set the runner adds BatchMode" "$(yes_if [ "$(ssh_env)" == 'ssh -o BatchMode=yes' ])"
+check "#117 AC6: GIT_ASKPASS is /usr/bin/false" "$(yes_if grep -qx 'GIT_ASKPASS=/usr/bin/false' "$mock/claude.env.$(cat "$mock/claude.calls")")"
+
+# #117 AC7: a process outside the lane with the session's arguments doesn't block reply
+mock_reset
+sid="$(env_get 101-alpha LANE_SESSION_ID)"
+(cd /tmp && exec bash -c 'sleep 30; :' claude --resume "$sid") & opid=$!
+out="$(lane reply 101 "work")"; rc=$?
+wait_bg 101-alpha
+check "#117 AC7: a matching process outside the lane doesn't block reply" "$(yes_if bash -c '[[ $1 -eq 0 ]] && grep -qi resumed <<< "$2"' _ "$rc" "$out")"
+kill "$opid" 2>/dev/null
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
