@@ -95,7 +95,7 @@ Then post the report on the issue (see `docs/agents/lane.md`, step 7) and end yo
 
 ## After ready
 
-Nothing. The owner merges. If `main` moved and the PR needs updating, the foreman runs `gh pr update-branch`. Don't rebase, don't merge `main` yourself, don't push again unless a reviewer asks.
+Nothing. The owner merges, one PR at a time. If `main` moved, only the foreman rebases the branch, and only while the lane is idle (see Stage 6 in `docs/agents/foreman.md`). Rebase only when the foreman asks; don't merge `main` yourself, don't push again unless a reviewer asks or the foreman asks for a rebase.
 
 ## Stop conditions, summarized
 

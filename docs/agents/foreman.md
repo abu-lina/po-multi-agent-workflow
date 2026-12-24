@@ -2,7 +2,7 @@
 
 The Foreman is the Claude Code session running in the main checkout. It coordinates all active lanes, never writes product code, and is triggered by the PO raising an idea or issue.
 
-The foreman handles every mechanical step — from idea detection through auto-merge — with minimal manual prompting. The PO's only required actions are: answering grill questions, verifying on localhost, and sending a positive reply.
+The foreman handles every mechanical step, from idea detection through the PR, with minimal manual prompting. The PO's only required actions are: answering grill questions, verifying on localhost, and sending a positive reply.
 
 ## Role
 
@@ -10,7 +10,7 @@ The foreman handles every mechanical step — from idea detection through auto-m
 - Start lanes via `scripts/lane start <issue> <slug>`; open worker panes via Rex.
 - Monitor all active Rex panes for Handoff signals and block signals.
 - Run code review subagents in parallel after Checkpoint approval.
-- Open PRs with auto-merge set; rebase other active lanes on merge.
+- Open PRs as drafts, then ready. The owner merges. After each merge, rebase the other idle lanes.
 - Capture learnings and TRAP entries when required.
 
 **Never** write product code, edit source files, or run tests in the main checkout session.
@@ -137,7 +137,7 @@ The lane runs independently:
 3. PO verifies on localhost.
 4. Any positive reply ("looks good", "ship it", "yes", "approved") → proceed to Stage 5.
 
-**Stale localhost edge case:** if another lane merges while this lane is at Checkpoint, the foreman rebases the lane (see Stage 6) and warns the PO: "Rebase applied — please re-verify before approving."
+**Stale localhost edge case:** if another lane merges while this lane is at Checkpoint, the foreman rebases the lane (see Stage 6) and warns the PO: "Rebase applied, please re-verify before approving."
 
 ## Stage 5 — Code review
 
@@ -160,7 +160,7 @@ If code review forces a fix:
 2. Foreman writes a TRAP memory file to `~/.claude/projects/.../memory/`.
 3. Lane updates `docs/ai/learnings/<issue>.md`.
 
-## Stage 6 — Merge and rebase
+## Stage 6: PR, merge and rebase
 
 1. Open PR (draft if still fixing, ready when clean):
    ```bash
@@ -168,21 +168,19 @@ If code review forces a fix:
 
 <summary>" --draft
    ```
-2. Set auto-merge immediately:
-   ```bash
-   GH_HOST="" gh pr merge <PR-number> --auto --squash 2>/dev/null \
-     || echo "Auto-merge unavailable — merge PR #<PR-number> manually when ready"
-   ```
-   Auto-merge requires branch protection with at least one required status check. If the repo has no required checks configured, GitHub will reject the call even if "Allow auto-merge" is enabled in repo settings; the fallback prints a warning and continues. GitHub merges when all required status checks pass. No agent stays alive to watch.
+2. The owner merges, one PR at a time. The foreman never merges.
 
-3. **On merge event:** foreman auto-rebases all other active lanes:
+3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked). Before each rebase, check in that worktree: `git status` is clean, there is no fresh `.lane-signal` the foreman hasn't read, and no rebase in progress. If any check fails, skip the lane and brief it (or wait until it goes idle).
    ```bash
    git -C .worktrees/<other-issue>-<slug> fetch origin main
    git -C .worktrees/<other-issue>-<slug> rebase origin/main
+   git -C .worktrees/<other-issue>-<slug> push --force-with-lease origin <branch>
    ```
-   If a rebased lane is at Checkpoint: warn PO to re-verify (see Stage 4 edge case).
+   Never `--force`, never push `main`. A running lane waits; rebase it when it next goes idle.
 
-4. **Merge order:** first-green-merges-first (GitHub races). For truly independent lanes, order does not matter. Rebase-and-retry handles rare file collisions.
+4. **Rebase conflict:** run `git rebase --abort` in that worktree, then brief the lane: rebase onto `origin/main`, resolve, rerun `scripts/verify`, push with `--force-with-lease`, hand off again.
+
+5. **Re-verify:** a clean rebase reruns nothing. After a conflict resolution, or for a UI lane at a checkpoint, the PO re-verifies and the reviewers rerun (see the Stage 4 edge case).
 
 ## Stage 7 — Learning capture
 
@@ -268,8 +266,8 @@ If any step fails, the error names it (`handover failed at step: ...`) and this 
 **Rules:**
 - Maximum 5 active lanes at once; `LANE_MAX=<n>` overrides the limit. `scripts/lane start` refuses a new lane while that many worktrees exist under `.worktrees/`, pane and background alike, and names them. Resuming an existing lane is allowed.
 - No two active lanes may share an `area:*` label. If lanes A and B both have `area:auth`, one must wait.
-- Merge order is first-green-merges-first. GitHub races determine order for independent lanes.
-- On each merge, immediately rebase all other active lanes onto `origin/main`.
+- The owner merges, one PR at a time.
+- After each merge, rebase the other active lanes onto `origin/main` only when they are idle (Stage 6).
 
 **Starting a second lane while one is active:**
 
@@ -293,7 +291,7 @@ A lane is blocked when it fires a block signal without reaching Handoff.
 2. Classify: can the foreman resolve this, or does it need PO input?
    - **Foreman can resolve** (e.g., ambiguous AC with an obvious answer): relay the resolution directly to the lane and let it continue.
    - **PO input needed**: surface the specific question to the PO in one sentence. Wait for answer. Relay to lane.
-3. If the block requires a schema migration: stop the lane, run Stage 1 (Issue Maturation) for a new migration issue, start a new lane for it, merge it first, then rebase and resume the original lane.
+3. If the block requires a schema migration: stop the lane, run Stage 1 (Issue Maturation) for a new migration issue, start a new lane for it, merge it first, then the foreman rebases the original lane onto `origin/main` (Stage 6) and resumes it.
 4. If the lane cannot proceed after two relays: close the lane worktree, update the issue with findings, and return the issue to `ready` for re-shaping.
 
 **Never** unblock a lane by writing code in the foreman session.
