@@ -105,7 +105,8 @@ c="$(new_consumer ac5)"
 run_sync "$c" >/dev/null
 check "AC5 a normal sync never writes .github/workflows" "$([[ ! -e "$c/.github/workflows" ]] && echo 1 || echo 0)"
 c="$(new_consumer ac5-init)"
-run_sync "$c" --init >/dev/null
+out="$(run_sync "$c" --init)"
+check "AC5 fresh --init prints no missing-file error for .workflow-version" "$(grep -q 'No such file' <<<"$out" && echo 0 || echo 1)"
 check "AC5 --init copies templates/sync-workflow.yml to .github/workflows/sync-workflow.yml" \
   "$(yes_if cmp "$ROOT/templates/sync-workflow.yml" "$c/.github/workflows/sync-workflow.yml")"
 echo "custom" > "$c/.github/workflows/sync-workflow.yml"; commit_all "$c"
@@ -224,7 +225,7 @@ check "AC13 moved tag: .workflow-version has the new SHA" \
   "$([[ "$(cat "$c/.workflow-version")" == "v1.10.0 $(git -C "$odd" rev-parse 'v1.10.0^{commit}')" ]] && echo 1 || echo 0)"
 
 # --- AC14: weekly workflow checkout and push ---
-check "AC14 workflow checks out the default branch" "$(grep -q 'ref: ${{ github.event.repository.default_branch }}' "$yml" && echo 1 || echo 0)"
+check "AC14 workflow checks out the default branch" "$(grep -qF 'ref: ${{ github.event.repository.default_branch' "$yml" && echo 1 || echo 0)"
 check "AC14 workflow pushes with --force-with-lease, never plain --force" \
   "$(grep -q 'git push --force-with-lease' "$yml" && ! grep -qE -- '--force( |$)' "$yml" && echo 1 || echo 0)"
 check "AC14 actions/checkout is pinned to a commit SHA" "$(grep -qE 'uses: actions/checkout@[0-9a-f]{40}( |$)' "$yml" && echo 1 || echo 0)"

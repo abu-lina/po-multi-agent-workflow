@@ -112,12 +112,12 @@ release_tags() {
   | sort -k1,1n -k2,2n -k3,3n | cut -d' ' -f4,5
 }
 
-refs="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags "$TEMPLATE_URL")" \
+refs="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote --tags "$TEMPLATE_URL")" \
   || { echo "cannot reach template $TEMPLATE_URL; nothing changed" >&2; exit 1; }
 releases="$(release_tags <<<"$refs")"
 
 cur_tag="" cur_sha=""
-read -r cur_tag cur_sha _ < "$root/.workflow-version" 2>/dev/null || true
+{ read -r cur_tag cur_sha _ < "$root/.workflow-version"; } 2>/dev/null || true
 [[ "$cur_sha" =~ ^[0-9a-f]{40}$ ]] || cur_sha=""
 
 if [[ -z "$REF" ]]; then

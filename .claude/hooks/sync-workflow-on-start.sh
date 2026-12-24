@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SessionStart hook: say when the workflow is behind (or ahead of) the template's latest release.
-# Changes no file; the weekly sync PR does the update. A stalled network gives up after ~5s.
+# Changes no file; the weekly sync PR does the update. ls-remote gives up after 5s where `timeout`
+# exists, otherwise only on a stalled transfer (http.lowSpeed*).
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
@@ -10,7 +11,7 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [[ -f "$root/scripts/sync-workflow.sh" && -f "$root/.workflow-version" ]] || exit 0
 
 current=""
-read -r current _ < "$root/.workflow-version" 2>/dev/null
+{ read -r current _ < "$root/.workflow-version"; } 2>/dev/null
 # A main pin is deliberate (testing unreleased changes), so don't nag. Anything else non-release: say nothing.
 [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
 
