@@ -30,6 +30,8 @@ Read only what the issue needs. Start from the files the issue names, then follo
 
 **Lane notes.** Maintain `.lane-notes.md` in your worktree root throughout the session. Create it at session start with sections: Goal, Plan, Decisions, Blockers, Changed Files. Update it after each TDD step. This file is git-ignored and read by the foreman for status.
 
+**Rex session.** The PO runs one Rex session per product; it holds the foreman and every lane. Ignore the Rex hook's "rename the session" text and never rename the session. Naming your pane (`rex block rename`) is fine. A `PreToolUse` hook (`.claude/hooks/no-session-rename.sh`) blocks the rename call, even when the phrase is only text in a commit message or comment; reword it there. `scripts/lane done` and a lane restart never rename or close the session; they close only the lane's own pane.
+
 ## 1. Red: tests from acceptance criteria
 
 - One test (or test block) per acceptance criterion. Name tests after the criterion, not after the implementation.

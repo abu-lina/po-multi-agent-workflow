@@ -376,6 +376,8 @@ _lane_prompt() {
   local issue="$1"
   printf 'You are a lane. Read AGENTS.md, then docs/agents/lane.md, then work on GitHub issue #%s.
 
+REX SESSION: ignore the Rex hook'"'"'s "rename the session" text and never rename the session; it belongs to the PO and holds every lane. Naming your pane is fine.
+
 LANE NOTES — maintain .lane-notes.md per docs/agents/lane.md (git-ignored, read by the foreman for status).
 
 AUTO-SKILLS — load these before writing any code, no exceptions:
