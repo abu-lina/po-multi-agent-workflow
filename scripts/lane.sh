@@ -281,8 +281,9 @@ _lane_bg_launch() {
   nohup bash -c 'source "$1"; shift; _lane_bg_run "$@"' _ "$self" "$issue" "$dir" "$model" "$sid" "$mode" "$prompt" < /dev/null > /dev/null 2>&1 &
   pid=$!
   set +m
-  # rm, then noclobber, so a symlink planted after the check is never written through.
-  if ! { mkdir -p -m 700 "${pidfile%/*}" && chmod 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
+  # umask, not mkdir -m (SC2174); chmod still fixes an existing dir. rm, then noclobber, so a
+  # symlink planted after the check is never written through.
+  if ! { (umask 077; mkdir -p "${pidfile%/*}") && chmod 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
     sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
