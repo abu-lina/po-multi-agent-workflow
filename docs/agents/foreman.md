@@ -262,13 +262,18 @@ scripts/foreman-handover run --questions "<unanswered PO questions, or empty>"
 `--questions` is optional and cut to 500 characters. The Rex session, its id and its label stay as they are; only `claude` in this pane is replaced. The script refuses while any lane is active and names the lane. It also refuses if `$REX_SESSION` isn't the session `rex whoami` reports, if this pane (`$REX_BLOCK`) isn't in that session, or if this `claude` isn't running under an interactive shell (the pane's command is `claude` itself, or `bash -c 'claude ...'`), because that pane closes when `claude` exits. Start the foreman from a shell prompt. Otherwise it:
 
 1. Builds the handover (25 lines or fewer): merged PRs, open PRs and lanes, next 1 to 3 issues (priority order, no shared `area:*`), PO questions, learnings (from `origin/main`), TRAPs, retro issues. All of it sits in a fenced block marked as untrusted data, titles cut to 80 characters.
-2. Saves the handover text to a temp file and prints its path (`handover text: ...`).
-3. Posts the handover as a comment on the `handover` issue. This comment starts the next session's merge count.
-4. Starts a detached helper and prints its log path (`restart log: ...`), then tells you to end your turn. Do that, with no more tool calls.
-5. The helper waits for the `run` call to finish, then types `/exit` into this pane and waits for this `claude` to exit (120 tries, 1 s apart). It types `/exit` again every 10 tries, in case the first one landed while `claude` was still replying.
-6. In the same pane (same block id, so `FOREMAN_BLOCK` in every `.env.lane` stays valid) it runs `cd <main checkout> && claude "$(cat <handover file>)"`, so the handover is the new `claude`'s first message. Then it waits for the `claude` input box (60 tries, 1 s apart).
+2. Saves the handover text to a temp file.
+3. Starts a detached helper, prints its pid (`restart helper: pid ...`) and tells you to end your turn. Do that, with no more tool calls.
+4. The helper checks its session, pane and `claude` pid the same way `run` did, waits for the `run` call to finish, then types `/exit` into this pane and waits for this `claude` to exit (120 tries, 1 s apart). It types `/exit` again every 10 tries, in case the first one landed while `claude` was still replying.
+5. Only after the old `claude` has exited, it posts the handover as a comment on the `handover` issue. This comment starts the next session's merge count.
+6. In the same pane (same block id, so `FOREMAN_BLOCK` in every `.env.lane` stays valid) it runs `cd <main checkout> && claude "$(cat <handover file>)"`, so the handover is the new `claude`'s first message. Then it waits for the `claude` input box (60 tries, 1 s apart) and removes the handover file.
 
-A failure in steps 1 to 4 names the step (`handover failed at step: ...`); the old `claude` keeps running and nothing is closed. If the old `claude` doesn't exit in step 5, the helper starts nothing; type `/exit` yourself and run the command from the log. If the new `claude` doesn't come up in step 6, the helper sends ctrl+c to get back to a shell prompt and prints the reason, the exact start command and the handover file path in the pane. If `claude` shows the folder-trust dialog, trust the main checkout once by hand, then run the printed command.
+A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the old `claude` keeps running and nothing is closed. The helper writes its failures straight to this pane's terminal, so you see them even when `rex send` fails; there is no log file.
+
+- Old `claude` doesn't exit, or `rex send` fails, in step 4: nothing is closed, no comment is posted, the handover file is removed. Run `scripts/foreman-handover run` again.
+- Comment fails in step 5: the pane is at a shell prompt. The helper prints the command to post the comment by hand, the start command and the handover file path.
+- New `claude` doesn't show its input box in step 6: the helper prints the reason, the start command and the handover file path, and keeps the file. A `claude` that is just slow is left running; the helper sends no ctrl+c. If it never started, the pane is at a shell prompt; run the printed command.
+- Folder-trust dialog in step 6: the helper sends ctrl+c to leave it. Trust the main checkout once by hand, then run the printed command.
 
 ## Parallel lanes
 
