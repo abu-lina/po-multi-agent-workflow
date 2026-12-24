@@ -28,6 +28,23 @@ for s in $(array | grep '^  scripts/' | grep -v 'tests/'); do
 done
 check "every sibling script run by a synced script is synced (missing:${missing:- none})" "$([[ -z "$missing" ]] && echo 1 || echo 0)"
 
+# #113 AC2: every hook script .claude/settings.json runs must be synced, or consumers get a settings
+# entry pointing at a missing file. Prints each missing path, one per line.
+unsynced_hooks() {
+  grep -oE '(\.claude/hooks|scripts/hooks)/[A-Za-z0-9._/-]+\.sh' "$1" | sort -u | while read -r h; do
+    [[ "$(in_array "$h")" == 1 ]] || echo "$h"
+  done
+}
+fixture="$(mktemp "${TMPDIR:-/tmp}/settings.XXXXXX")"
+printf '{"command": "bash \\"$(git rev-parse --show-toplevel)/.claude/hooks/not-synced-xyz.sh\\""}\n' > "$fixture"
+check "AC2 an unsynced hook path in settings.json is reported by name" \
+  "$([[ "$(unsynced_hooks "$fixture")" == ".claude/hooks/not-synced-xyz.sh" ]] && echo 1 || echo 0)"
+rm -f "$fixture"
+missing="$(unsynced_hooks "$ROOT/.claude/settings.json" | tr '\n' ' ')"
+check "AC2 every hook path in .claude/settings.json is in SYNC_FILES (missing: ${missing:-none})" \
+  "$([[ -z "$missing" ]] && echo 1 || echo 0)"
+check "AC2 scripts/verify runs this test" "$(grep -qF 'tests/scripts/sync-workflow-lists.test.sh' "$ROOT/scripts/verify" && echo 1 || echo 0)"
+
 # The script overwrites itself mid-run, so bash must not read a later line from a stale offset.
 # (The real run clones from GitHub, so only the shape is testable offline.)
 check "last line is 'main \"\$@\"; exit \$?' on one line" \
