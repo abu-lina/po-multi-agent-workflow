@@ -34,6 +34,9 @@ if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
   msg="Lane #$ISSUE: $signal"
 elif [[ -f "$root/.lane-signal" ]]; then
   msg="Lane #$ISSUE: blocked: lane stopped without a valid signal"
+elif [[ -n "${LANE_RUNNER:-}" ]]; then
+  # A background lane's runner reports the exit itself; one message, not two.
+  exit 0
 else
   msg="Lane #$ISSUE: no signal yet (may be waiting on reviewers)"
 fi

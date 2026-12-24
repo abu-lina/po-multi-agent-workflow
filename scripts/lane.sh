@@ -2,9 +2,11 @@
 # Lane helpers for the foreman + crew workflow (docs/agents/foreman.md).
 # Source from ~/.zshrc:  source ~/your-project/scripts/lane.sh
 #
-#   lane <issue> [slug] [claude] [model]      lanes are Claude-only; Copilot is an advisor (scripts/advisor)
+#   lane <issue> [slug] [claude] [model] [--background]   lanes are Claude-only; Copilot is an advisor (scripts/advisor)
 #   lane_done <issue> [--force]           remove a merged lane
-#   lane_status                           one line per lane: branch + PR state + CI + SIGNAL
+#   lane_status                           one line per lane: branch + PR state + CI + SIGNAL + MODE
+#   scripts/lane reply <issue> "<answer>" resume a stopped background lane
+#   scripts/lane log <issue> [lines]      tail a background lane's .lane.log
 #
 # Sourced by zsh, this file defines only thin wrappers that run scripts/lane,
 # so all logic runs under bash. scripts/lane sources it under bash for the
@@ -147,6 +149,167 @@ _lane_type() {
   esac
 }
 
+# A UI issue: a label with ui or frontend as a segment (area:ui, type:ui), or a UI area
+# from docs/agents/skills.md (area:map, area:dashboard, area:admin).
+_lane_is_ui() {
+  [[ "$(_lane_gh issue view "$1" --json labels --jq '[.labels[].name | select(test("(^|[:/-])(ui|frontend)($|[:/-])") or test("^area:(map|dashboard|admin)$"))] | length > 0')" == true ]]
+}
+
+# Model names such as opus, claude-sonnet-4-5 or opus[1m]; never a leading -, which claude would read as a flag.
+_LANE_MODEL_RE='^[A-Za-z0-9][][A-Za-z0-9._-]*$'
+
+_lane_check_rex() {
+  [[ -n "${REX_SESSION:-}" ]] || { printf 'REX_SESSION is not set; run lane from a Rex terminal\n' >&2; return 1; }
+  [[ -n "${REX_BLOCK:-}" ]] || { printf 'REX_BLOCK is not set; run lane from a Rex terminal\n' >&2; return 1; }
+  [[ "$REX_SESSION" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_SESSION contains invalid characters\n' >&2; return 1; }
+  [[ "$REX_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_BLOCK contains invalid characters\n' >&2; return 1; }
+}
+
+# Point the lane's Stop hook at the current foreman pane.
+_lane_set_coords() {
+  sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" &&
+    printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$1/.env.lane"
+}
+
+_lane_env() {
+  grep "^$2=" "$1/.env.lane" 2>/dev/null | tail -1 | cut -d= -f2-
+}
+
+# PID of this lane's live background runner. .env.lane is agent-writable, so a PID only
+# counts when its command line is this lane's runner.
+_lane_bg_pid() {
+  local dir="$1" pid
+  pid="$(_lane_env "$dir" LANE_PID)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ "$(ps -ww -o command= -p "$pid" 2>/dev/null)" == *_lane_bg_run*" $dir "* ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+# All descendants of a PID, so tool processes such as dev servers stop with the lane.
+_lane_tree() {
+  local c
+  for c in $(pgrep -P "$1"); do printf '%s\n' "$c"; _lane_tree "$c"; done
+}
+
+# True while the runner's process group or any of the given PIDs is alive.
+_lane_alive() {
+  local p
+  pgrep -g "$1" > /dev/null && return 0
+  for p in "$@"; do kill -0 "$p" 2>/dev/null && return 0; done
+  return 1
+}
+
+# Process group of a runner that died (kill -9, OOM) but left claude or a dev server behind.
+# LANE_PID is agent-writable, so the group only counts when every member's cwd is in the lane.
+_lane_orphan_group() {
+  local dir="$1" pid cwds
+  pid="$(_lane_env "$dir" LANE_PID)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cwds="$(lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+  [[ -n "$cwds" ]] || return 1
+  awk -v d="$dir" '$0 != d && index($0, d "/") != 1 { bad = 1 } END { exit bad }' <<< "$cwds" || return 1
+  printf '%s\n' "$pid"
+}
+
+# The runner leads its own process group (_lane_bg_launch). Kill by group and by tree,
+# since a tool may start its own group: SIGTERM, wait 2 s, then SIGKILL with a fresh tree.
+_lane_bg_stop() {
+  local pid kids="" p i=0
+  if pid="$(_lane_bg_pid "$1")"; then
+    kids="$(_lane_tree "$pid")"
+  else
+    pid="$(_lane_orphan_group "$1")" || return 0
+  fi
+  # shellcheck disable=SC2086 # one PID per word
+  kill -TERM -- "-$pid" "$pid" $kids 2>/dev/null
+  # shellcheck disable=SC2086
+  while (( i < 20 )) && _lane_alive "$pid" $kids; do sleep 0.1; i=$((i + 1)); done
+  # Fresh: the runner may be gone by now, so also walk from the first snapshot.
+  # shellcheck disable=SC2046,SC2086
+  kill -KILL -- "-$pid" "$pid" $kids $(for p in "$pid" $kids; do _lane_tree "$p"; done) 2>/dev/null
+  return 0
+}
+
+# running, dead (killed: no signal file from this run) or exited.
+_lane_bg_state() {
+  local dir="$1"
+  _lane_bg_pid "$dir" > /dev/null && { echo running; return; }
+  # The Stop hook writes one of these when a run ends; the agent's own .lane-signal proves nothing.
+  if [[ -e "$dir/.lane-signal-sent" || -e "$dir/.lane-signal-undelivered" ]]; then
+    echo exited
+  else
+    echo dead
+  fi
+}
+
+# Detached runner: claude -p, then report an exit without a signal or with a denied tool.
+_lane_bg_launch() {
+  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane.sh" || return 1
+  # set -m: the runner leads its own process group, so _lane_bg_stop reaches every descendant.
+  set -m
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  nohup bash -c 'source "$1"; shift; _lane_bg_run "$@"' _ "$self" "$issue" "$dir" "$model" "$sid" "$mode" "$prompt" < /dev/null > /dev/null 2>&1 &
+  pid=$!
+  set +m
+  if ! { sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
+    # Nothing could stop a runner whose PID isn't recorded.
+    kill -KILL -- "-$pid" 2>/dev/null
+    printf 'could not write LANE_PID to %s/.env.lane; lane stopped\n' "$dir" >&2
+    return 1
+  fi
+}
+
+_lane_bg_run() {
+  local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 denied msg
+  cd "$dir" || return 1
+  log="$dir/.lane.log"
+  # The agent can plant a symlink here; >> would append through it.
+  [[ -L "$log" ]] && rm -f "$log"
+  [[ -f "$log" ]] && start="$(wc -l < "$log")"
+  rm -f .lane-signal-sent
+  local id_flag=(--session-id "$sid")
+  [[ "$mode" == resume ]] && id_flag=(--resume "$sid")
+  # Explicit: a user-level defaultMode of bypassPermissions would skip the project allowlist.
+  # LANE_RUNNER: the Stop hook leaves a turn without a signal to this runner's single message.
+  LANE_RUNNER=1 claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" >> "$log" 2>&1
+  # A delivered signal ends the run, whatever the exit code.
+  [[ -f .lane-signal-sent ]] && return 0
+  # The hook kept the lane's own signal because delivery failed: retry it rather than replace it.
+  if [[ -f .lane-signal ]]; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
+    return
+  fi
+  # Only this run's result lines; tool output inside them is JSON-escaped, so an agent can't fake one.
+  denied="$(tail -n +"$((start + 1))" "$log" |
+    jq -R 'fromjson? | select(.type == "result") | (.permission_denials // []) | length' 2>/dev/null |
+    awk '{ s += $1 } END { print s + 0 }')"
+  msg="blocked: lane process exited (see .lane.log)"
+  (( denied > 0 )) && msg="blocked: tool denied, see .lane.log"
+  # rm, then noclobber, so a planted symlink is never written through. The Stop hook delivers it.
+  rm -f .lane-signal
+  (set -C; printf '%s\n' "$msg" > .lane-signal) 2>/dev/null || return 1
+  bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
+}
+
+# Start the agent: a Rex pane, or with background set a headless claude -p.
+_lane_open() {
+  local issue="$1" dir="$2" model="$3" background="$4" sid pid
+  if [[ -z "$background" ]]; then
+    _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
+    return
+  fi
+  _lane_is_ui "$issue" &&
+    printf 'warning: #%s is a UI issue; a background lane has no dev-server pane and no ui-taste gate\n' "$issue" >&2
+  sid="$(uuidgen)" && sid="$(tr '[:upper:]' '[:lower:]' <<< "$sid")" && [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] ||
+    { printf 'uuidgen failed; lane #%s not started\n' "$issue" >&2; return 1; }
+  printf 'LANE_MODE=background\nLANE_SESSION_ID=%s\nLANE_MODEL=%s\n' "$sid" "$model" >> "$dir/.env.lane" ||
+    { printf 'could not write %s/.env.lane\n' "$dir" >&2; return 1; }
+  _lane_bg_launch "$issue" "$dir" "$model" "$sid" new "$(_lane_prompt "$issue")" || return 1
+  pid="$(_lane_env "$dir" LANE_PID)"
+  printf 'lane #%s: background session %s, pid %s, log %s/.lane.log\n' "$issue" "$sid" "$pid" "$dir"
+}
+
 # Default Claude model when none is specified. Heavier work gets a stronger model.
 _lane_default_model() {
   case "$1" in
@@ -264,18 +427,21 @@ _lane_rex_open() {
 }
 
 lane() {
+  local background="" arg args=()
+  for arg in "$@"; do
+    if [[ "$arg" == --background ]]; then background=1; else args+=("$arg"); fi
+  done
+  set -- "${args[@]}"
   local issue="${1:-}" slug="${2:-}" agent="${3:-claude}" model="${4:-}"
-  [[ -z "$issue" ]] && { echo "usage: lane <issue> [slug] [claude] [model]" >&2; return 1; }
+  [[ -z "$issue" ]] && { echo "usage: lane <issue> [slug] [claude] [model] [--background]" >&2; return 1; }
   case "$agent" in
     claude) ;;
     copilot | opencode) echo "Lanes are Claude-only; use scripts/advisor for Copilot" >&2; return 1 ;;
     *) echo "agent must be claude" >&2; return 1 ;;
   esac
+  [[ -z "$model" || "$model" =~ $_LANE_MODEL_RE ]] || { printf 'invalid model name: %q\n' "$model" >&2; return 1; }
 
-  [[ -n "${REX_SESSION:-}" ]] || { printf 'REX_SESSION is not set; run lane from a Rex terminal\n' >&2; return 1; }
-  [[ -n "${REX_BLOCK:-}" ]] || { printf 'REX_BLOCK is not set; run lane from a Rex terminal\n' >&2; return 1; }
-  [[ "${REX_SESSION:-}" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_SESSION contains invalid characters\n' >&2; return 1; }
-  [[ "${REX_BLOCK:-}" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_BLOCK contains invalid characters\n' >&2; return 1; }
+  _lane_check_rex || return 1
   [[ "$issue" =~ ^[0-9]+$ ]] || { printf 'issue must be a positive integer\n' >&2; return 1; }
 
   local root dir branch port
@@ -290,7 +456,8 @@ lane() {
       existing_type="$(_lane_type "$issue")"
       model="$(_lane_default_model "$existing_type")"
     fi
-    # Close the previous Rex pane (if any) before opening a new one.
+    # Stop the previous agent (pane or background process) before starting a new one.
+    _lane_bg_stop "$dir"
     if [[ -f "$dir/.env.lane" ]]; then
       local old_block old_session
       old_block="$(grep '^LANE_BLOCK=' "$dir/.env.lane" 2>/dev/null | tail -1 | cut -d= -f2-)" || true
@@ -301,17 +468,26 @@ lane() {
       # Clear stale signal state from the previous session (.lane-signal-fallback: pre-#88 worktrees).
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
-      sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$dir/.env.lane"
-      printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$dir/.env.lane"
+      sed -i '' '/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane"
+      _lane_set_coords "$dir"
       # Sync Claude Code hooks from main checkout so the worktree runs the latest version.
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null
     fi
     printf 'lane #%s: %s on %s\n' "$issue" "$dir" "$branch"
-    _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
+    _lane_open "$issue" "$dir" "$model" "$background"
     return
   fi
 
   [[ -z "$slug" ]] && { echo "new lane needs a slug: lane $issue <slug>" >&2; return 1; }
+  # At most LANE_MAX (default 5) lanes at once, pane and background alike (docs/agents/foreman.md).
+  local open=() d max="${LANE_MAX:-5}"
+  [[ "$max" =~ ^[1-9][0-9]*$ ]] || { printf 'LANE_MAX must be a positive integer\n' >&2; return 1; }
+  for d in "$root/.worktrees"/[0-9]*-*/; do [[ -d "$d" ]] && open+=("$(basename "$d")"); done
+  if (( ${#open[@]} >= max )); then
+    printf 'refusing lane #%s: %s lanes are open (%s); finish one with scripts/lane done <issue> first\n' \
+      "$issue" "${#open[@]}" "${open[*]}" >&2
+    return 1
+  fi
   local issue_type
   issue_type="$(_lane_type "$issue")"
   [[ -z "$model" ]] && model="$(_lane_default_model "$issue_type")"
@@ -339,7 +515,56 @@ lane() {
   fi
   port="$(_lane_port "$issue")"
   printf 'lane #%s: %s on %s, port %s\n' "$issue" "$dir" "$branch" "$port"
-  _lane_rex_open "$model" "$dir" "$dir/.env.lane" "$issue"
+  _lane_open "$issue" "$dir" "$model" "$background"
+}
+
+_lane_main_dir() {
+  local issue="$1" root dir
+  [[ "$issue" =~ ^[0-9]+$ ]] || { printf 'issue must be a positive integer\n' >&2; return 1; }
+  root="$(_lane_root)" || { echo "not inside a git repo" >&2; return 1; }
+  [[ "$root" == */.worktrees/* ]] && { echo "run this from the main checkout, not a worktree" >&2; return 1; }
+  dir="$(_lane_dir "$root" "$issue")"
+  [[ -n "$dir" ]] || { echo "no worktree for #$issue" >&2; return 1; }
+  printf '%s\n' "$dir"
+}
+
+lane_reply() {
+  local issue="${1:-}" answer="${2:-}" dir pid sid model lock
+  [[ -n "$issue" && -n "$answer" ]] || { echo 'usage: scripts/lane reply <issue> "<answer>"' >&2; return 1; }
+  dir="$(_lane_main_dir "$issue")" || return 1
+  [[ "$(_lane_env "$dir" LANE_MODE)" == background ]] ||
+    { printf 'lane #%s is not a background lane; answer it in its pane\n' "$issue" >&2; return 1; }
+  _lane_check_rex || return 1
+  # mkdir is atomic: one reply at a time from the running check until LANE_PID is written.
+  lock="$dir/.lane-reply.lock"
+  mkdir "$lock" 2>/dev/null ||
+    { printf 'lane #%s: another reply is in progress; if none is, remove %s\n' "$issue" "$lock" >&2; return 1; }
+  # shellcheck disable=SC2064 # expand now: the local is gone when the trap fires
+  trap "rmdir $(printf '%q' "$lock") 2>/dev/null" EXIT
+  if pid="$(_lane_bg_pid "$dir")"; then
+    printf 'lane #%s is still running (pid %s); wait for its signal, see scripts/lane log %s\n' "$issue" "$pid" "$issue" >&2
+    return 1
+  fi
+  sid="$(_lane_env "$dir" LANE_SESSION_ID)"
+  [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { printf 'lane #%s has no valid LANE_SESSION_ID in .env.lane\n' "$issue" >&2; return 1; }
+  rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-undelivered"
+  _lane_set_coords "$dir" || { printf 'could not update Rex coordinates in %s/.env.lane\n' "$dir" >&2; return 1; }
+  model="$(_lane_env "$dir" LANE_MODEL)"
+  [[ "$model" =~ $_LANE_MODEL_RE ]] || model="$(_lane_default_model "$(_lane_type "$issue")")"
+  _lane_bg_launch "$issue" "$dir" "$model" "$sid" resume "$answer" || return 1
+  printf 'lane #%s: resumed session %s, pid %s\n' "$issue" "$sid" "$(_lane_env "$dir" LANE_PID)"
+}
+
+lane_log() {
+  local issue="${1:-}" lines="${2:-50}" dir
+  [[ "$lines" =~ ^[0-9]+$ ]] || { echo "usage: scripts/lane log <issue> [lines]" >&2; return 1; }
+  dir="$(_lane_main_dir "$issue")" || return 1
+  # Regular file only: the agent can swap in a symlink to another file, or a FIFO that blocks.
+  [[ -f "$dir/.lane.log" && ! -L "$dir/.lane.log" ]] || { printf 'lane #%s has no regular .lane.log\n' "$issue" >&2; return 1; }
+  # The agent can write .lane.log directly. Cap each line at 500 bytes and the output at 64 KB,
+  # drop invalid UTF-8, then strip C0 (but tab and newline), DEL and C1 (U+0080-U+009F).
+  tail -n "$lines" "$dir/.lane.log" | LC_ALL=C cut -b 1-500 | head -c 65536 | iconv -c -f UTF-8 -t UTF-8 |
+    LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed $'s/\xc2[\x80-\x9f]//g'
 }
 
 # Create and populate the worktree for a lane whose remote branch already exists.
@@ -413,12 +638,18 @@ lane_done() {
     local state
     state="$(_lane_gh pr view "$branch" --json state --jq .state 2>/dev/null)"
     [[ "$state" != "MERGED" ]] && { echo "PR for $branch is '${state:-missing}', not MERGED. Use --force only after the owner agrees." >&2; return 1; }
-    # .worktrees/ is excluded via .gitignore; only .env.lane needs explicit grep exclusion
-    git -C "$dir" status --porcelain | grep -Evq '^.. \.env\.lane$' && { echo "$dir has uncommitted changes" >&2; return 1; }
+    # .worktrees/ is excluded via .gitignore; lane-local files need explicit grep exclusion
+    git -C "$dir" status --porcelain | grep -Evq '^.. \.(env\.lane|lane\.log|lane-signal(-sent|-undelivered|-fallback)?)$' &&
+      { echo "$dir has uncommitted changes" >&2; return 1; }
     if git -C "$root" rev-parse --verify -q "origin/$branch" >/dev/null; then
       [[ -n "$(git -C "$root" log "origin/$branch..$branch" --oneline)" ]] && { echo "$dir has unpushed commits" >&2; return 1; }
     fi
-    lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 && { echo "a process still listens on :$port" >&2; return 1; }
+  fi
+  # Stop the runner before the port check: a dev server the lane started holds the port.
+  _lane_bg_stop "$dir"
+  if [[ "$force" != "--force" ]] && lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "a process still listens on :$port" >&2
+    return 1
   fi
 
   # Close the lane pane before removing the worktree so .env.lane is still readable on retry.
@@ -444,10 +675,10 @@ lane_done() {
 }
 
 lane_status() {
-  local root worktrees worktree branch pr_info pr_state ci_status signal
+  local root worktrees worktree branch pr_info pr_state ci_status signal mode
   root="$(_lane_root)" || { echo "not inside a git repo" >&2; return 1; }
 
-  printf 'WORKTREE\tBRANCH\tPR\tCI\tSIGNAL\n'
+  printf 'WORKTREE\tBRANCH\tPR\tCI\tSIGNAL\tMODE\n'
   worktrees="$(git worktree list --porcelain 2>/dev/null)" || return 1
 
   worktree="" branch=""
@@ -465,8 +696,10 @@ lane_status() {
           # Written by scripts/hooks/lane-signal-notify.sh when the foreman pane wasn't reached.
           signal="-"
           [[ -f "$worktree/.lane-signal-undelivered" ]] && signal="UNDELIVERED"
+          mode=pane
+          [[ "$(_lane_env "$worktree" LANE_MODE)" == background ]] && mode="background:$(_lane_bg_state "$worktree")"
           if [[ -z "$branch" ]]; then
-            printf '%s\t%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-" "$signal"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$worktree" "detached" "-" "-" "$signal" "$mode"
           else
             pr_info="$(_lane_gh pr view "$branch" --json state,statusCheckRollup 2>/dev/null)"
             if [[ -n "$pr_info" ]]; then
@@ -481,7 +714,7 @@ lane_status() {
               pr_state="none"
               ci_status="-"
             fi
-            printf '%s\t%s\t%s\t%s\t%s\n' "$worktree" "$branch" "$pr_state" "$ci_status" "$signal"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$worktree" "$branch" "$pr_state" "$ci_status" "$signal" "$mode"
           fi
         fi
         worktree="" branch=""
@@ -504,8 +737,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     start)  lane "$@" ;;
     done)   lane_done "$@" ;;
     register) lane_register "$@" ;;
+    reply)  lane_reply "$@" ;;
+    log)    lane_log "$@" ;;
     *)
-      printf 'usage: scripts/lane.sh {status|start <issue> <slug> [claude] [model]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
+      printf 'usage: scripts/lane.sh {status|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
       exit 2
       ;;
   esac
