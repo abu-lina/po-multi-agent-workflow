@@ -71,7 +71,11 @@ case "$1" in
   send)
     text="${*: -1}"
     [[ "${MOCK_REX_FAIL:-}" == send ]] && exit 1
-    [[ "$text" == "/exit" && -z "${MOCK_NO_EXIT:-}" ]] && kill "$MOCK_CLAUDE_PID" 2>/dev/null
+    if [[ "$text" == "/exit" ]]; then
+      echo x >> "$m/exits"
+      # MOCK_EXIT_ON=n: claude only obeys the n-th /exit (earlier ones landed mid-turn).
+      [[ -z "${MOCK_NO_EXIT:-}" && "$(wc -l < "$m/exits")" -ge "${MOCK_EXIT_ON:-1}" ]] && kill "$MOCK_CLAUDE_PID" 2>/dev/null
+    fi
     # The start line opens with "echo <marker>;": later captures show the marker, then the new screen.
     if [[ "$text" == "echo foreman-handover-start-"* ]]; then t="${text%%;*}"; printf '%s' "${t#echo }" > "$m/started"; fi
     exit 0 ;;
@@ -100,9 +104,18 @@ EOF
   chmod +x "$bin/gh" "$bin/rex" "$bin/claude"
 }
 
-# Stand-in for the foreman's running claude: an orphan, so init reaps it once killed.
+# Stand-in for the foreman's running claude, under a plain shell like a pane's ("bash -s", no -c).
+# $1 runs it differently: "orphan" (parent is init) or "dash-c" (parent is "bash -ec ...").
 fake_claude() {
-  CLAUDE_PID="$(bash -c 'sleep 300 >/dev/null 2>&1 & echo $!')"
+  local f i
+  f="$(mktemp "$T/claude.pid.XXXXXX")"
+  case "${1:-}" in
+    orphan) bash -c 'sleep 300 >/dev/null 2>&1 & echo $! > "$1"' _ "$f" ;;
+    dash-c) bash -ec 'sleep 300 >/dev/null 2>&1 & echo $! > "$1"; wait' _ "$f" >/dev/null 2>&1 & ;;
+    *) printf 'sleep 300 >/dev/null 2>&1 & echo $! > %q; wait\n' "$f" | bash -s >/dev/null 2>&1 & ;;
+  esac
+  for ((i = 0; i < 50; i++)); do [[ -s "$f" ]] && break; sleep 0.05; done
+  CLAUDE_PID="$(cat "$f")"
   printf '%s\n' "$CLAUDE_PID" >> "$T/claude.pids"
 }
 
@@ -272,15 +285,22 @@ check "#108 AC3: old claude ignores /exit -> it keeps running" "$(yes_if kill -0
 teardown
 
 setup
-# claude started by "bash -c": its pane would close when claude exits, so no in-place restart.
-bash -c 'sleep 300 >/dev/null 2>&1 & echo $! > "$1"; wait' _ "$T/cpid" >/dev/null 2>&1 &
-for ((i = 0; i < 50; i++)); do [[ -s "$T/cpid" ]] && break; sleep 0.1; done
-kill "$CLAUDE_PID" 2>/dev/null; CLAUDE_PID="$(cat "$T/cpid")"
+out="$(MOCK_EXIT_ON=2 run_script run)"
+check "#108 AC2: a /exit that lands mid-turn is sent again until the old claude exits" \
+  "$(yes_if bash -c 'grep -q "^done" <<< "$1" && [[ "$(grep -c "/exit$" "$2")" -eq 2 ]]' _ "$out" "$mock/rex.log")"
+teardown
+
+setup
+# claude started by "bash -ec": its pane closes when claude exits, so no in-place restart.
+kill "$CLAUDE_PID"; fake_claude dash-c
 out="$(run_script run)"; rc=$?
-check "#108 AC3: claude's parent runs a -c command -> refuses naming the step, nothing closed" \
+check "#108 AC3: claude's parent runs a -c command (combined flags) -> refuses naming the step, nothing closed" \
   "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: check pane shell" <<< "$2"' _ "$rc" "$out")"
 check "#108 AC3: -c parent -> old claude keeps running, nothing sent" "$(nothing_closed)"
-pkill -P "$(ps -o ppid= -p "$CLAUDE_PID" | tr -d ' ')" sleep 2>/dev/null
+kill "$CLAUDE_PID"; fake_claude orphan
+out="$(run_script run)"; rc=$?
+check "#108 AC3: claude's parent is not a shell (pane command is claude itself) -> refuses, nothing closed" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "check pane shell" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
 teardown
 
 # ------------------------------------------------------------------
@@ -308,7 +328,7 @@ teardown
 setup
 out="$(MOCK_SCREEN=trust run_script run)"
 check "#108 AC6: folder-trust dialog -> step fails with the folder-trust message" \
-  "$(yes_if bash -c 'grep -q "claude is showing the folder-trust dialog for $2; trust it once by hand, then rerun" <<< "$1"' _ "$out" "$(cd "$repo" && pwd -P)")"
+  "$(yes_if bash -c 'grep -q "claude is showing the folder-trust dialog for $2; trust it once by hand" <<< "$1"' _ "$out" "$(cd "$repo" && pwd -P)")"
 check "#108 AC6: folder-trust message is printed in the pane" \
   "$(yes_if bash -c 'grep "^send " "$1" | tail -1 | grep -q "folder-trust"' _ "$mock/rex.log")"
 teardown
