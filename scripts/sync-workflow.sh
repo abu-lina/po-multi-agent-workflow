@@ -102,25 +102,50 @@ if [[ -f "$root/.workflow-ignore" ]]; then
   done < "$root/.workflow-ignore"
 fi
 
+# "<commit-sha> <tag>" per release, highest version last. Releases are plain vX.Y.Z
+# tags; annotated tags use the peeled (^{}) commit. Keep in sync with the session-start hook.
+release_tags() {
+  awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$/ {
+    t = substr($2, 11); peeled = sub(/\^\{\}$/, "", t)
+    if (peeled) { sha[t] = $1; p[t] = 1 } else if (!(t in p)) sha[t] = $1
+  } END { for (t in sha) { split(substr(t, 2), v, "."); print v[1], v[2], v[3], sha[t], t } }' \
+  | sort -k1,1n -k2,2n -k3,3n | cut -d' ' -f4,5
+}
+
+refs="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags "$TEMPLATE_URL")" \
+  || { echo "cannot reach template $TEMPLATE_URL; nothing changed" >&2; exit 1; }
+releases="$(release_tags <<<"$refs")"
+
+cur_tag="" cur_sha=""
+read -r cur_tag cur_sha _ < "$root/.workflow-version" 2>/dev/null || true
+[[ "$cur_sha" =~ ^[0-9a-f]{40}$ ]] || cur_sha=""
+
 if [[ -z "$REF" ]]; then
-  # Releases are plain vX.Y.Z tags; pre-releases and other tags never count.
-  REF="$(git ls-remote --tags --refs --sort=-v:refname "$TEMPLATE_URL" 2>/dev/null \
-    | sed -n 's|.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' | head -n 1)"
+  REF="$(tail -n 1 <<<"$releases" | cut -d' ' -f2)"
   [[ -n "$REF" ]] || { echo "no release tag found in $TEMPLATE_URL; use --ref main" >&2; exit 1; }
+  newest="$(printf '%s\n' "${cur_tag#v}" "${REF#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+  if [[ "$cur_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$cur_tag" != "$REF" && "v$newest" == "$cur_tag" ]]; then
+    echo "consumer $cur_tag is ahead of $REF; use --ref to downgrade. Nothing changed." >&2
+    exit 1
+  fi
 fi
 [[ "$REF" =~ ^[A-Za-z0-9._/-]{1,64}$ && "$REF" != -* ]] || { echo "invalid ref" >&2; exit 1; }
 
-current="$(cat "$root/.workflow-version" 2>/dev/null || true)"
-if [[ "$INIT" == 0 && "$REF" != main && "$REF" == "$current" ]]; then
-  echo "up to date $REF"
-  exit 0
+remote_sha="$(awk -v t="$REF" '$2 == t { print $1 }' <<<"$releases")"
+if [[ "$REF" == "$cur_tag" && -n "$remote_sha" ]]; then
+  if [[ "$cur_sha" == "$remote_sha" && "$INIT" == 0 ]]; then
+    echo "up to date $REF"
+    exit 0
+  fi
+  [[ -n "$cur_sha" && "$cur_sha" != "$remote_sha" ]] && echo "tag $REF moved from ${cur_sha:0:12} to ${remote_sha:0:12}; resyncing"
 fi
 
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/po-workflow-sync.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 echo "Cloning template $REF from $TEMPLATE_URL..."
-git clone --depth 1 --branch "$REF" "$TEMPLATE_URL" "$tmpdir/template" --quiet
+GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$REF" "$TEMPLATE_URL" "$tmpdir/template" --quiet \
+  || { echo "cannot clone $REF from $TEMPLATE_URL; nothing changed" >&2; exit 1; }
 
 copy_file() {
   local src="$tmpdir/template/$1" dst="$root/${2:-$1}"
@@ -133,10 +158,17 @@ copy_file() {
   echo "  updated $1"
 }
 
-# Check everything we'll copy before writing anything.
+# Check everything we'll copy before writing anything. cp follows symlinks, so a
+# symlink anywhere on the path could copy a file from outside the template.
 needed=("${SYNC_FILES[@]}")
-[[ "$INIT" == 1 ]] && needed+=(templates/sync-workflow.yml)
+[[ "$INIT" == 1 ]] && needed+=("${INIT_ONLY_FILES[@]}" templates/sync-workflow.yml)
 for f in "${needed[@]}"; do
+  p=""
+  IFS=/ read -ra parts <<<"$f"
+  for part in "${parts[@]}"; do
+    p="${p:+$p/}$part"
+    [[ -L "$tmpdir/template/$p" ]] && { echo "template $REF has a symlink at $p (for $f); refusing to copy it, nothing changed" >&2; exit 1; }
+  done
   [[ -f "$tmpdir/template/$f" ]] || { echo "template $REF is missing $f; nothing changed" >&2; exit 1; }
 done
 
@@ -148,7 +180,7 @@ for f in "${SYNC_FILES[@]}"; do
     copy_file "$f"
   fi
 done
-echo "$REF" > "$root/.workflow-version"
+echo "$REF $(git -C "$tmpdir/template" rev-parse HEAD)" > "$root/.workflow-version"
 
 if [[ "$INIT" == 1 ]]; then
   echo "Copying init-only files (first-time setup)..."

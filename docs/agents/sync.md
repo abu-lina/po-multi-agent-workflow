@@ -12,14 +12,16 @@ Consuming repos pull the workflow from this template's **release tags**, never f
    gh release create v1.4.0 --target main --title v1.4.0 --notes "<summary>"
    ```
 
-Consumers pick up the new tag on their next weekly run.
+Consumers pick up the new tag on their next weekly run. The first release tag is cut by the owner after #105 merges; until then consumers can only sync with `--ref main`.
 
 ## In a consumer
 
-- `bash scripts/sync-workflow.sh` syncs the files in `SYNC_FILES` from the latest tag and writes the tag to `.workflow-version`. At the latest tag it prints `up to date <tag>` and changes nothing.
+- `bash scripts/sync-workflow.sh` syncs the files in `SYNC_FILES` from the latest tag and writes `<tag> <commit-sha>` to `.workflow-version`. At the latest tag it prints `up to date <tag>` and changes nothing. If the tag was moved to another commit, it says so and resyncs.
+- Sync never goes backward: when `.workflow-version` is newer than the latest tag it refuses; use `--ref <tag>` to downgrade on purpose.
+- Sync refuses a template file that is a symlink or sits under a symlinked directory, and changes nothing.
 - `--ref <tag>` pins a tag; `--ref main` takes unreleased changes (for testing only; the hook stays quiet while pinned to `main`). Only plain `vX.Y.Z` tags count as releases. Tags older than this sync scheme lack files in `SYNC_FILES`, so sync refuses them and changes nothing.
 - `--init` (first setup) also copies the init-only files, including `.github/workflows/sync-workflow.yml` from `templates/sync-workflow.yml`.
-- The session-start hook changes no file. In a clean checkout it prints `workflow <v> is behind <latest>; ...` when a newer tag exists; in a dirty one it prints `workflow sync skipped: dirty checkout`.
+- The session-start hook changes no file. When a newer tag exists it prints `workflow <v> is behind <latest>; ...` in a clean checkout and `workflow sync skipped: dirty checkout` in a dirty one. It says `ahead` when the consumer is newer than the latest tag. Its `git ls-remote` runs under `timeout 5` where `timeout` exists.
 
 ## `.workflow-ignore`
 
@@ -38,6 +40,7 @@ Sync prints `skipping <file> (.workflow-ignore)` and leaves that file alone. Eve
 
 - **Repo setting:** enable Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". It's off by default, and the workflow can't open the PR without it.
 - **No secrets:** the workflow uses only `GITHUB_TOKEN` with `contents: write` and `pull-requests: write`.
-- **Sync PRs run no CI:** PRs opened with `GITHUB_TOKEN` don't trigger other workflows. Check out the branch and run `bash scripts/verify` before merging.
+- **Sync PRs run no CI:** PRs opened with `GITHUB_TOKEN` don't trigger other workflows, so the PR shows no CI checks. Check out the branch and run `bash scripts/verify` before merging. If the default branch has a required status check, the sync PR can't merge until someone pushes a commit to it by hand (that push triggers CI) or an admin overrides.
+- The workflow always checks out the default branch, even when dispatched from another branch, and pushes `chore/workflow-sync` with `--force-with-lease`.
 - **`.github/workflows` changes need a manual PR:** `GITHUB_TOKEN` can't change files under `.github/workflows/`, so sync never touches them. When `templates/sync-workflow.yml` changes, copy it into each consumer by hand in a normal PR.
 - `AGENTS.md` and `scripts/verify` are init-only and project-specific; sync never updates them. Port template changes to them by hand.
