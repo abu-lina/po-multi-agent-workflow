@@ -268,7 +268,7 @@ scripts/foreman-handover run --questions "<unanswered PO questions, or empty>"
 5. Only after the old `claude` has exited, it posts the handover as a comment on the `handover` issue. This comment starts the next session's merge count.
 6. In the same pane (same block id, so `FOREMAN_BLOCK` in every `.env.lane` stays valid) it runs `cd <main checkout> && claude "$(cat <handover file>)"`, so the handover is the new `claude`'s first message. Then it waits for the `claude` input box (60 tries, 1 s apart) and removes the handover file.
 
-A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the old `claude` keeps running and nothing is closed. The helper writes its failures straight to this pane's terminal, so you see them even when `rex send` fails; there is no log file.
+A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the old `claude` keeps running and nothing is closed. The helper writes its failures straight to this pane's terminal, so you see them even when `rex send` fails; there is no log file. A failure while a `claude` still owns the screen can be drawn over by its next redraw; scroll back if a handover seems stuck. If the pane has no terminal the helper can write to, failures aren't shown.
 
 - Old `claude` doesn't exit, or `rex send` fails, in step 4: nothing is closed, no comment is posted, the handover file is removed. Run `scripts/foreman-handover run` again.
 - Comment fails in step 5: the pane is at a shell prompt. The helper prints the command to post the comment by hand, the start command and the handover file path.

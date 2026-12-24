@@ -80,6 +80,7 @@ case "$1" in
     fi
     # The start line opens with "echo <marker>;": later captures show the marker, then the new screen.
     # Run it from / like the pane's shell would, so the claude stub records its cwd and first message.
+    # AC7's injection checks rely on this: the start line really runs here.
     if [[ "$text" == "echo foreman-handover-start-"* ]]; then
       t="${text%%;*}"; printf '%s' "${t#echo }" > "$m/started"
       (cd / && bash -c "$text" > /dev/null)
@@ -87,7 +88,11 @@ case "$1" in
     exit 0 ;;
   send-key) exit 0 ;;
   block) printf '{"blocks":[{"block_id":"%s","label":"shell"}]}\n' "${MOCK_OWN_BLOCK:-block:old1}" ;;
-  whoami) printf '{"session_id":"%s"}\n' "${MOCK_WHOAMI:-session:old}" ;;
+  whoami)
+    # MOCK_WHOAMI_ONCE: only the first call works (run's check passes, the helper's fails).
+    [[ -n "${MOCK_WHOAMI_ONCE:-}" && -f "$m/whoami_seen" ]] && exit 1
+    touch "$m/whoami_seen"
+    printf '{"session_id":"%s"}\n' "${MOCK_WHOAMI:-session:old}" ;;
   capture) [[ "${MOCK_REX_FAIL:-}" == capture ]] && exit 1
     # Scrollback always holds the old claude's input box (shape copied from real claude).
     printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n$ \n'
@@ -516,24 +521,35 @@ teardown
 # #108 AC13: the internal restart entry point validates its arguments like run
 
 setup
-hfile="$T/foreman-handover.test"; printf 'x\n' > "$hfile"
-restart_direct() { (cd "$repo" && script_env bash "$SCRIPT" _restart "$@" 2>&1); }
+hfile="$T/foreman-handover.test"
+# A refused helper removes its handover file, so each call gets a fresh one.
+restart_direct() { printf 'x\n' > "$hfile"; (cd "$repo" && script_env bash "$SCRIPT" _restart "$@" 2>&1); }
 refused() { yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: $3" <<< "$2" && ! grep -qE "^send" "$4" && kill -0 "$5"' \
   _ "$1" "$2" "$3" "$mock/rex.log" "$CLAUDE_PID"; }
-out="$(restart_direct 'bad;session' block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"
-check "#108 AC13: invalid session -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
-out="$(restart_direct session:other block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"
-check "#108 AC13: session differs from rex whoami -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
-out="$(restart_direct session:old 'block:x y' "$CLAUDE_PID" 7 "$hfile" 1)"
-check "#108 AC13: invalid block -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
-out="$(restart_direct session:old block:someone-else "$CLAUDE_PID" 7 "$hfile" 1)"
-check "#108 AC13: block not in the session -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
-out="$(restart_direct session:old block:old1 abc 7 "$hfile" 1)"
-check "#108 AC13: non-numeric pid -> refused, nothing sent" "$(refused $? "$out" "find this claude process")"
+out="$(restart_direct 'bad;session' block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
+check "#108 AC13: invalid session -> refused, nothing sent" "$(refused "$rc" "$out" "check handover target")"
+out="$(restart_direct session:other block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
+check "#108 AC13: session differs from rex whoami -> refused, nothing sent" "$(refused "$rc" "$out" "check handover target")"
+out="$(restart_direct session:old 'block:x y' "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
+check "#108 AC13: invalid block -> refused, nothing sent" "$(refused "$rc" "$out" "check handover target")"
+out="$(restart_direct session:old block:someone-else "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
+check "#108 AC13: block not in the session -> refused, nothing sent" "$(refused "$rc" "$out" "check handover target")"
+out="$(restart_direct session:old block:old1 abc 7 "$hfile" 1)"; rc=$?
+check "#108 AC13: non-numeric pid -> refused, nothing sent" "$(refused "$rc" "$out" "find this claude process")"
 keep="$CLAUDE_PID"; fake_claude orphan
 out="$(restart_direct session:old block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
 CLAUDE_PID="$keep"
-check "#108 AC13: pid not under an interactive shell -> refused, nothing sent" "$(refused $rc "$out" "check pane shell")"
+check "#108 AC13: pid not under an interactive shell -> refused, nothing sent" "$(refused "$rc" "$out" "check pane shell")"
+check "#108 AC12: refused helper removes its handover file" "$(yes_if test ! -f "$hfile")"
+teardown
+
+setup
+MOCK_WHOAMI_ONCE=1 run_split run
+check "#108 AC9+AC13: helper's own target check fails -> failure printed in the pane" \
+  "$(yes_if grep -q "handover failed at step: check handover target" "$mock/pane")"
+check "#108 AC12: helper's own target check fails -> no temp file left" "$(yes_if test "$(tmp_count)" -eq 0)"
+check "#108 AC9: helper's own target check fails -> no comment, old claude running" \
+  "$(yes_if bash -c 'test ! -f "$1/comment_body" && kill -0 "$2"' _ "$mock" "$CLAUDE_PID")"
 teardown
 
 setup
