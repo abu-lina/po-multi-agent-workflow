@@ -248,7 +248,7 @@ Checklist before running the handover:
 
 - [ ] `check` shows 3 or more merged lanes and no blocking lane
 - [ ] no advisor is open (`scripts/lane status` shows none; finish or cancel it with `scripts/advisor finish <issue>` or `scripts/advisor clear <issue>`)
-- [ ] every lane is closed with `scripts/lane done <issue>`, no open worktree, no unread `.lane-signal` (lane panes live in this Rex session and die with it)
+- [ ] every lane is closed with `scripts/lane done <issue>`, no open worktree, no unread `.lane-signal`
 - [ ] learnings and TRAPs for merged lanes are written
 - [ ] retro issues are filed
 - [ ] the PO said "yes"
@@ -259,15 +259,16 @@ Then run:
 scripts/foreman-handover run --questions "<unanswered PO questions, or empty>"
 ```
 
-`--questions` is optional and cut to 500 characters. The script refuses while any lane is active and names the lane. It also refuses if `$REX_SESSION` isn't the session `rex whoami` reports, or if this pane (`$REX_BLOCK`) isn't in that session. Otherwise it:
+`--questions` is optional and cut to 500 characters. The Rex session, its id and its label stay as they are; only `claude` in this pane is replaced. The script refuses while any lane is active and names the lane. It also refuses if `$REX_SESSION` isn't the session `rex whoami` reports, if this pane (`$REX_BLOCK`) isn't in that session, or if this `claude` was started by a `-c` command (`bash -c 'claude ...'`), because that pane closes when `claude` exits. Start the foreman from a shell prompt. Otherwise it:
 
 1. Builds the handover (25 lines or fewer): merged PRs, open PRs and lanes, next 1 to 3 issues (priority order, no shared `area:*`), PO questions, learnings (from `origin/main`), TRAPs, retro issues. All of it sits in a fenced block marked as untrusted data, titles cut to 80 characters.
-2. Starts a new Rex session in the main checkout running `claude`, with the handover as its first message.
-3. Waits for the `claude` input box in the new session (30 tries, 1 s apart) and renames it `foreman-<date>-<n>`. If `claude` shows the folder-trust dialog, the step fails: trust the main checkout once by hand, then rerun.
-4. Re-checks for active lanes, then posts the handover as a comment on the `handover` issue. This comment starts the next session's merge count, so it goes up only once the new session is running.
-5. Re-checks for active lanes once more, then kills this session last.
+2. Saves the handover text to a temp file and prints its path (`handover text: ...`).
+3. Posts the handover as a comment on the `handover` issue. This comment starts the next session's merge count.
+4. Starts a detached helper and prints its log path (`restart log: ...`), then tells you to end your turn. Do that, with no more tool calls.
+5. The helper types `/exit` into this pane and waits for this `claude` to exit (120 tries, 1 s apart).
+6. In the same pane (same block id, so `FOREMAN_BLOCK` in every `.env.lane` stays valid) it runs `cd <main checkout> && claude "$(cat <handover file>)"`, so the handover is the new `claude`'s first message. Then it waits for the `claude` input box (30 tries, 1 s apart).
 
-If any step fails, the error names it (`handover failed at step: ...`) and this session stays alive. A failure after step 2 also kills the new session, so you never end up with two foremen; if a lane appears after step 4, the error says the comment was already posted. A failed final kill is not rolled back: the new session is already the live foreman, and the error prints the `rex session kill` command the PO runs by hand to end this one.
+A failure in steps 1 to 4 names the step (`handover failed at step: ...`); the old `claude` keeps running and nothing is closed. If the old `claude` doesn't exit in step 5, the helper starts nothing; type `/exit` yourself and run the command from the log. If the new `claude` doesn't come up in step 6, the helper sends ctrl+c to get back to a shell prompt and prints the reason, the exact start command and the handover file path in the pane. If `claude` shows the folder-trust dialog, trust the main checkout once by hand, then run the printed command.
 
 ## Parallel lanes
 

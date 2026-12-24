@@ -30,8 +30,7 @@ setup() {
     "$REAL_GIT" remote add origin "$T/origin.git" && "$REAL_GIT" push -q origin main)
   printf 'rule\n' > "$T/memory/trap_new-thing.md"
   : > "$mock/rex.log"
-  # Stand-in for the foreman's running claude: an orphan, so init reaps it once killed.
-  CLAUDE_PID="$(bash -c 'sleep 300 >/dev/null 2>&1 & echo $!')"
+  fake_claude
 
   # Default mock data: 3 merged PRs, one open PR, ready issues, one retro issue.
   printf '[{"number":7,"createdAt":"2026-01-01T00:00:00Z","comments":[]}]' > "$mock/handover_issue.json"
@@ -101,7 +100,13 @@ EOF
   chmod +x "$bin/gh" "$bin/rex" "$bin/claude"
 }
 
-teardown() { kill "$CLAUDE_PID" 2>/dev/null; rm -rf "$T"; }
+# Stand-in for the foreman's running claude: an orphan, so init reaps it once killed.
+fake_claude() {
+  CLAUDE_PID="$(bash -c 'sleep 300 >/dev/null 2>&1 & echo $!')"
+  printf '%s\n' "$CLAUDE_PID" >> "$T/claude.pids"
+}
+
+teardown() { xargs kill < "$T/claude.pids" 2>/dev/null; rm -rf "$T"; }
 trap 'rm -rf "${T:-}"' EXIT
 
 script_env() {
@@ -116,7 +121,7 @@ wait_helper() {
   log="$(sed -n 's/^restart log: //p' <<< "$1")"
   [[ -n "$log" ]] || return 0
   for ((i = 0; i < 100; i++)); do
-    grep -qE '^(done|handover failed)' "$log" 2>/dev/null && break
+    grep -qE '^done|handover failed' "$log" 2>/dev/null && break
     sleep 0.1
   done
   cat "$log" 2>/dev/null
@@ -124,6 +129,8 @@ wait_helper() {
 
 run_script() {
   local out rc
+  # A successful run closed the last fake claude.
+  kill -0 "$CLAUDE_PID" 2>/dev/null || fake_claude
   out="$(cd "$repo" && script_env bash "$SCRIPT" "$@" 2>&1)"; rc=$?
   printf '%s\n' "$out"
   wait_helper "$out"
@@ -135,7 +142,7 @@ start_line() { grep 'claude "$(cat' "$mock/rex.log" | grep '^send ' | tail -1 | 
 
 # Run the start line the way the pane's shell would, from /.
 run_new_cmd() {
-  (cd / && PATH="$bin:$PATH" MOCK_DIR="$mock" bash -c "$(start_line)")
+  (cd / && PATH="$bin:$PATH" MOCK_DIR="$mock" bash -c "$(start_line)" > /dev/null)
 }
 
 [[ -f "$SCRIPT" ]] || echo "MISSING: $SCRIPT (tests below will fail)"
@@ -406,6 +413,7 @@ teardown
 REAL_MKTEMP="$(command -v mktemp)"
 # Like run_script, but stdout and stderr go to $T/out and $T/err.
 run_split() {
+  kill -0 "$CLAUDE_PID" 2>/dev/null || fake_claude
   rm -rf "$T/tmp"; mkdir -p "$T/tmp"
   printf '#!/usr/bin/env bash\n[[ $# -eq 0 ]] && exec %q %q\nexec %q "$@"\n' \
     "$REAL_MKTEMP" "$T/tmp/tmp.XXXXXX" "$REAL_MKTEMP" > "$bin/mktemp"
