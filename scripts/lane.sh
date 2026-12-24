@@ -211,18 +211,18 @@ _lane_alive() {
 }
 
 # Process group of a runner that died (kill -9, OOM) but left claude or a dev server behind.
-# A tool may cd elsewhere; one member in the lane is enough to rule out a reused PID.
+# No cwd check: a tool may cd elsewhere. A PID isn't reused while its process group lives,
+# so a dead leader with live members is still the runner's group.
 _lane_orphan_group() {
-  local dir="$1" pid cwds
-  pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-  cwds="$(lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
-  awk -v d="$dir" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }' <<< "$cwds" || return 1
+  local pid
+  pid="$(cat "$(_lane_pidfile "$1")" 2>/dev/null)"
+  [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) || return 1
+  ! kill -0 "$pid" 2>/dev/null && pgrep -g "$pid" > /dev/null || return 1
   printf '%s\n' "$pid"
 }
 
 # The runner or orphan group leader, its descendants and its group.
-_lane_bg_procs() {
+_lane_owned_pids() {
   local pid
   pid="$(_lane_bg_pid "$1")" || pid="$(_lane_orphan_group "$1")" || return 0
   printf '%s\n' "$pid"; _lane_tree "$pid"; pgrep -g "$pid"
@@ -279,7 +279,7 @@ _lane_bg_launch() {
     sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
-    printf 'could not write LANE_PID to %s/.env.lane; lane stopped\n' "$dir" >&2
+    printf 'could not record the runner PID (LANE_PID) for %s; lane stopped\n' "$dir" >&2
     return 1
   fi
 }
@@ -288,8 +288,9 @@ _lane_bg_run() {
   local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 denied msg
   cd "$dir" || return 1
   log="$dir/.lane.log"
-  # The agent can plant a symlink here; >> would append through it.
-  [[ -L "$log" ]] && rm -f "$log"
+  # Again here: the agent can swap one in after _lane_bg_launch's check. This narrows the
+  # window, it doesn't close it; a FIFO planted after this only hangs the agent's own run.
+  [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]] && rm -f "$log"
   [[ -f "$log" ]] && start="$(wc -l < "$log")"
   rm -f .lane-signal-sent
   local id_flag=(--session-id "$sid")
@@ -333,7 +334,7 @@ _lane_open() {
   printf 'LANE_MODE=background\nLANE_SESSION_ID=%s\nLANE_MODEL=%s\n' "$sid" "$model" >> "$dir/.env.lane" ||
     { printf 'could not write %s/.env.lane\n' "$dir" >&2; return 1; }
   _lane_bg_launch "$issue" "$dir" "$model" "$sid" new "$(_lane_prompt "$issue")" || return 1
-  pid="$(_lane_env "$dir" LANE_PID)"
+  pid="$(cat "$(_lane_pidfile "$dir")")"
   printf 'lane #%s: background session %s, pid %s, log %s/.lane.log\n' "$issue" "$sid" "$pid" "$dir"
 }
 
@@ -579,14 +580,14 @@ lane_reply() {
   model="$(_lane_env "$dir" LANE_MODEL)"
   [[ "$model" =~ $_LANE_MODEL_RE ]] || model="$(_lane_default_model "$(_lane_type "$issue")")"
   _lane_bg_launch "$issue" "$dir" "$model" "$sid" resume "$answer" || return 1
-  printf 'lane #%s: resumed session %s, pid %s\n' "$issue" "$sid" "$(_lane_env "$dir" LANE_PID)"
+  printf 'lane #%s: resumed session %s, pid %s\n' "$issue" "$sid" "$(cat "$(_lane_pidfile "$dir")")"
 }
 
 lane_log() {
   local issue="${1:-}" lines="${2:-50}" dir
   [[ "$lines" =~ ^[0-9]+$ ]] || { echo "usage: scripts/lane log <issue> [lines]" >&2; return 1; }
   dir="$(_lane_main_dir "$issue")" || return 1
-  # Regular file only: the agent can swap in a symlink to another file, or a FIFO that blocks.
+  # For the error message only; _lane_log_read enforces it on the open descriptor.
   [[ -f "$dir/.lane.log" && ! -L "$dir/.lane.log" ]] || { printf 'lane #%s has no regular .lane.log\n' "$issue" >&2; return 1; }
   # The agent can write .lane.log directly. Cap each line at 500 bytes and the output at 64 KB,
   # drop invalid UTF-8, then strip C0 (but tab and newline), DEL and C1 (U+0080-U+009F).
@@ -684,7 +685,7 @@ lane_done() {
   # The lane's own dev server doesn't count; it stops with the runner.
   if [[ "$force" != "--force" ]]; then
     local procs p
-    procs="$(_lane_bg_procs "$dir")"
+    procs="$(_lane_owned_pids "$dir")"
     for p in $(lsof -t -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null); do
       grep -qx "$p" <<< "$procs" || { echo "a process still listens on :$port" >&2; return 1; }
     done

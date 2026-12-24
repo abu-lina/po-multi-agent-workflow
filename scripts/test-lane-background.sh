@@ -16,11 +16,12 @@ T="$(cd "$(mktemp -d)" && pwd -P)"  # git worktree list prints the resolved /pri
 bin="$T/bin"; mock="$T/mock"; repo="$T/repo"; origin="$T/origin.git"
 mkdir -p "$bin" "$mock"
 cleanup() {
-  # Kill any runner a failed test left behind.
+  # Kill any runner a failed test left behind. Read the trusted pidfiles: the #96 AC1 tests forge
+  # LANE_PID=1 in .env.lane, and kill -9 -1 would kill every process the user owns.
   local f pid
-  for f in "$repo"/.worktrees/*/.env.lane; do
-    pid="$(grep '^LANE_PID=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-)"
-    [[ "$pid" =~ ^[0-9]+$ ]] && { pkill -P "$pid" 2>/dev/null; kill -9 -- "-$pid" "$pid" 2>/dev/null; }
+  for f in "$repo"/.git/lane-pids/*; do
+    pid="$(cat "$f" 2>/dev/null)"
+    [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) && { pkill -P "$pid" 2>/dev/null; kill -9 -- "-$pid" "$pid" 2>/dev/null; }
   done
   for f in "$mock"/stubborn.pid "$mock"/listen.pid "$mock"/cdtmp.pid "$mock"/nc.pid; do [[ -s "$f" ]] && kill -9 "$(cat "$f")" 2>/dev/null; done
   rm -rf "$T"
@@ -567,6 +568,15 @@ rpid="$(env_get 101-alpha LANE_PID)"; cpid="$(pid_file cdtmp.pid)"
 kill -9 "$rpid"; gone "$rpid"
 lane 'done' 101 --force > /dev/null 2>&1
 check "#96 AC5: done reaps an orphan that changed directory" "$(yes_if gone "$cpid")"
+kill -9 "$cpid" 2>/dev/null
+# Every member left the lane: the runner and claude exit, only the tool in /tmp remains.
+mock_reset
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
+touch "$mock/cdtmp"
+lane start 101 --background > /dev/null; cpid="$(pid_file cdtmp.pid)"; wait_bg 101-alpha
+rm -f "$mock/cdtmp"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC5: restart reaps a group whose only member is outside the lane" "$(yes_if gone "$cpid")"
 kill -9 "$cpid" 2>/dev/null
 mock_reset
 lane start 101 alpha --background > /dev/null; wait_bg 101-alpha  # recreate after done
