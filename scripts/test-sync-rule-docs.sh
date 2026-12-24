@@ -43,8 +43,8 @@ check "AC9: no rebase hit in docs/agents names the owner as a trigger" "$(! hits
 check "AC10: Stage 6 checks clean git status, fresh .lane-signal and rebase in progress" "$(stage6 | grep -qF 'git status' && stage6 | grep -qF '.lane-signal' && stage6 | grep -qiE 'rebase in progress' && echo 1 || echo 0)"
 check "AC10: Stage 6 skips and briefs the lane when a check fails" "$(stage6 | grep -qiE 'skip' && echo 1 || echo 0)"
 check "AC10: Stage 6 push line is 'git push --force-with-lease origin <branch>'" "$(stage6 | grep -qF 'push --force-with-lease origin <' && echo 1 || echo 0)"
-check "AC10: foreman.md lines 13 and 164 both say idle lanes" "$(f docs/agents/foreman.md | sed -n '13p;164p' | grep -ciE 'idle' | grep -qx 2 && echo 1 || echo 0)"
+check "AC10: foreman.md line 13 and the Stage 6 after-merge step both say idle lanes" "$(f docs/agents/foreman.md | grep -E '^- Open PRs as drafts|^3\. \*\*After each merge' | grep -ciE 'idle' | grep -qx 2 && echo 1 || echo 0)"
 # AC11
-check "AC11: lane limit is 5 and names the LANE_MAX override arriving in #89" "$(f docs/agents/foreman.md | grep -qE 'Maximum 5 active lanes.*LANE_MAX.*#89' && echo 1 || echo 0)"
+check "AC11: lane limit is 5 with the LANE_MAX override, no 'arrives in #89' wording" "$(f docs/agents/foreman.md | grep -qE 'Maximum 5 active lanes.*LANE_MAX' && ! grep -q 'arrives in #89' docs/agents/foreman.md && echo 1 || echo 0)"
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
