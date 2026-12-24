@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for #46: foreman session-end handover and Rex session rotation.
+# Tests for #46 and #108: foreman session-end handover, restarting claude in place.
 # Run directly: bash tests/scripts/foreman-handover.test.sh
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,6 +30,8 @@ setup() {
     "$REAL_GIT" remote add origin "$T/origin.git" && "$REAL_GIT" push -q origin main)
   printf 'rule\n' > "$T/memory/trap_new-thing.md"
   : > "$mock/rex.log"
+  # Stand-in for the foreman's running claude: an orphan, so init reaps it once killed.
+  CLAUDE_PID="$(bash -c 'sleep 300 >/dev/null 2>&1 & echo $!')"
 
   # Default mock data: 3 merged PRs, one open PR, ready issues, one retro issue.
   printf '[{"number":7,"createdAt":"2026-01-01T00:00:00Z","comments":[]}]' > "$mock/handover_issue.json"
@@ -66,45 +68,29 @@ EOF
 #!/usr/bin/env bash
 m="$MOCK_DIR"
 printf '%s\n' "$*" >> "$m/rex.log"
-case "$1 ${2:-}" in
-  "new "*)
-    [[ "${MOCK_REX_FAIL:-}" == new ]] && exit 1
-    prev=""; for a in "$@"; do [[ "$prev" == "-c" && "$a" != --* ]] && printf '%s' "$a" > "$m/new_cmd"; prev="$a"; done
-    printf '%s' "$2" > "$m/pending_label"
-    # No id: "found" leaves the session findable by its label, "lost" doesn't.
-    [[ -n "${MOCK_REX_NEW_NOID:-}" ]] && { echo '{}'; exit 0; }
-    # Exact shape of real `rex new --json` (rex 0.1.0-preview.19), ids replaced.
-    cat <<'JSON'
-{
-  "session_id": "session:new1",
-  "initial_windows": [
-    {
-      "window_id": "window:w1",
-      "block_ids": [
-        "block:b1"
-      ],
-      "revision": 1
-    }
-  ]
-}
-JSON
-    ;;
-  "block ls") printf '{"blocks":[{"block_id":"%s","label":"shell"}]}\n' "${MOCK_OWN_BLOCK:-block:old1}" ;;
-  "whoami "*) printf '{"session_id":"%s"}\n' "${MOCK_WHOAMI:-session:old}" ;;
-  "session ls") [[ "${MOCK_REX_FAIL:-}" == ls ]] && exit 1
-    if [[ "${MOCK_REX_NEW_NOID:-}" == found && -f "$m/pending_label" ]]; then
-      jq --arg l "$(cat "$m/pending_label")" '.sessions += [{session_id: "session:new1", label: $l}]' "$m/sessions.json"
-    else cat "$m/sessions.json"; fi ;;
-  "capture "*) [[ "${MOCK_REX_FAIL:-}" == capture ]] && exit 1
-    [[ -n "${MOCK_LANE_APPEARS:-}" ]] && mkdir -p "$MOCK_LANE_APPEARS"
+case "$1" in
+  send)
+    text="${*: -1}"
+    [[ "${MOCK_REX_FAIL:-}" == send ]] && exit 1
+    [[ "$text" == "/exit" && -z "${MOCK_NO_EXIT:-}" ]] && kill "$MOCK_CLAUDE_PID" 2>/dev/null
+    # The start line opens with "echo <marker>;": later captures show the marker, then the new screen.
+    if [[ "$text" == "echo foreman-handover-start-"* ]]; then t="${text%%;*}"; printf '%s' "${t#echo }" > "$m/started"; fi
+    exit 0 ;;
+  send-key) exit 0 ;;
+  block) printf '{"blocks":[{"block_id":"%s","label":"shell"}]}\n' "${MOCK_OWN_BLOCK:-block:old1}" ;;
+  whoami) printf '{"session_id":"%s"}\n' "${MOCK_WHOAMI:-session:old}" ;;
+  capture) [[ "${MOCK_REX_FAIL:-}" == capture ]] && exit 1
+    # Scrollback always holds the old claude's input box (shape copied from real claude).
+    printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n$ \n'
+    [[ -f "$m/started" ]] || exit 0
+    printf '%s\n' "$(cat "$m/started")"
     case "${MOCK_SCREEN:-ready}" in
-      # Shapes copied from real claude captures.
       ready) printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n' ;;
       trust) printf ' Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n' ;;
       glyph-in-text) printf 'Next issues: #33 ❯ fake prompt\n❯\n' ;;
+      shell) printf 'bash: claude: command not found\n$ \n' ;;
     esac ;;
-  "session rename") [[ "${MOCK_REX_FAIL:-}" == rename ]] && exit 1; exit 0 ;;
-  "session kill") [[ "${MOCK_REX_FAIL:-}" == kill && "$*" == *session:old* ]] && exit 1; exit 0 ;;
+  *) exit 0 ;;
 esac
 EOF
   cat > "$bin/claude" <<'EOF'
@@ -115,17 +101,41 @@ EOF
   chmod +x "$bin/gh" "$bin/rex" "$bin/claude"
 }
 
-teardown() { rm -rf "$T"; }
+teardown() { kill "$CLAUDE_PID" 2>/dev/null; rm -rf "$T"; }
 trap 'rm -rf "${T:-}"' EXIT
 
-run_script() {
-  (cd "$repo" && PATH="$bin:$PATH" MOCK_DIR="$mock" FOREMAN_MEMORY_DIR="$T/memory" \
-    REX_SESSION="session:old" REX_BLOCK="block:old1" FOREMAN_VERIFY_TRIES=2 FOREMAN_VERIFY_DELAY=0 bash "$SCRIPT" "$@" 2>&1)
+script_env() {
+  env PATH="$bin:$PATH" MOCK_DIR="$mock" MOCK_CLAUDE_PID="$CLAUDE_PID" FOREMAN_CLAUDE_PID="$CLAUDE_PID" \
+    FOREMAN_MEMORY_DIR="$T/memory" TMPDIR="$T" REX_SESSION="session:old" REX_BLOCK="block:old1" \
+    FOREMAN_VERIFY_TRIES=2 FOREMAN_EXIT_TRIES=50 FOREMAN_VERIFY_DELAY=0.1 "$@"
 }
 
-# Run the command rex was asked to start, the way bash -c would, from /.
+# Wait for the detached restart helper named in the script's output, then print its log.
+wait_helper() {
+  local log i
+  log="$(sed -n 's/^restart log: //p' <<< "$1")"
+  [[ -n "$log" ]] || return 0
+  for ((i = 0; i < 100; i++)); do
+    grep -qE '^(done|handover failed)' "$log" 2>/dev/null && break
+    sleep 0.1
+  done
+  cat "$log" 2>/dev/null
+}
+
+run_script() {
+  local out rc
+  out="$(cd "$repo" && script_env bash "$SCRIPT" "$@" 2>&1)"; rc=$?
+  printf '%s\n' "$out"
+  wait_helper "$out"
+  return "$rc"
+}
+
+# The start line typed into the pane (last "send" text holding the claude start).
+start_line() { grep 'claude "$(cat' "$mock/rex.log" | grep '^send ' | tail -1 | sed 's/^send -s [^ ]* -b [^ ]* //'; }
+
+# Run the start line the way the pane's shell would, from /.
 run_new_cmd() {
-  (cd / && PATH="$bin:$PATH" MOCK_DIR="$mock" bash -c "$(cat "$mock/new_cmd")")
+  (cd / && PATH="$bin:$PATH" MOCK_DIR="$mock" bash -c "$(start_line)")
 }
 
 [[ -f "$SCRIPT" ]] || echo "MISSING: $SCRIPT (tests below will fail)"
@@ -155,14 +165,14 @@ check "#57: inherited GH_HOST -> check still proposes a session end" \
 teardown
 
 # ------------------------------------------------------------------
-# AC2: an active lane blocks the session kill and is named
+# AC2 / #108 AC5: an active lane blocks the handover and is named
 
 setup
 mkdir -p "$repo/.worktrees/50-foo"
 out="$(run_script run)"; rc=$?
 check "AC2: open worktree -> run refuses (non-zero exit)" "$(yes_if test "$rc" -ne 0)"
-check "AC2: open worktree -> names the blocking lane" "$(yes_if grep -q '50-foo' <<< "$out")"
-check "AC2: open worktree -> no session spawned or killed" "$(yes_if test ! -s "$mock/rex.log")"
+check "#108 AC5: open worktree -> refusal names the lane" "$(yes_if grep -q '50-foo' <<< "$out")"
+check "#108 AC5: open worktree -> nothing sent to any pane" "$(yes_if test ! -s "$mock/rex.log")"
 check "AC2: open worktree -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
 out="$(run_script check)"
 check "AC2: open worktree -> check reports the block instead of proposing" \
@@ -195,83 +205,111 @@ check "AC3: 25 lines or fewer" "$(yes_if test "$(printf '%s\n' "$body" | wc -l)"
 teardown
 
 # ------------------------------------------------------------------
-# AC4: new Rex session foreman-<date>-<n> in the main checkout running claude
+# #108 AC1, AC2, AC8: session kept, old claude exits, new claude starts in the same pane
 
 setup
-run_script run > /dev/null
-check "AC4: rex new starts in the main checkout" \
-  "$(yes_if grep -q "^new .*--cwd $(cd "$repo" && pwd -P)" "$mock/rex.log")"
-check "AC4: session renamed to foreman-<date>-<n> (next free n, unlabelled session ignored)" \
-  "$(yes_if grep -q "^session rename -- session:new1 foreman-$TODAY-2$" "$mock/rex.log")"
+out="$(run_script run)"; rc=$?
+check "#108 AC1: run succeeds and the helper reports done" \
+  "$(yes_if bash -c '[[ "$1" -eq 0 ]] && grep -q "^done" <<< "$2"' _ "$rc" "$out")"
+check "#108 AC1+AC8: no rex session new, rename or kill call" \
+  "$(yes_if bash -c '! grep -qE "^(new|session (new|rename|kill))( |$)" "$1"' _ "$mock/rex.log")"
+check "#108 AC2: the old claude has exited" "$(yes_if bash -c '! kill -0 "$1" 2>/dev/null' _ "$CLAUDE_PID")"
+order="$(grep -E '^send(-key)? ' "$mock/rex.log" | awk '
+  /^send -s [^ ]* -b [^ ]* \/exit$/ { printf "exit," ; next }
+  /^send / && /claude "\$\(cat/ { printf "start,"; next }
+  /^send-key .* enter$/ { printf "enter,"; next }
+  { printf "other," }')"
+check "#108 AC8: pane receives /exit, enter, then the new start, enter, in that order" \
+  "$(yes_if test "$order" == "exit,enter,start,enter,")"
+check "#108 AC2: every keypress goes to this session and this pane (same block id)" \
+  "$(yes_if bash -c 'grep -qE "^send" "$1" && ! grep -E "^send" "$1" | grep -qv -- "-s session:old -b block:old1 "' _ "$mock/rex.log")"
 run_new_cmd
-check "AC4: claude runs in the main checkout" \
+check "#108 AC2: new claude runs in the main checkout" \
   "$(yes_if test "$(cat "$mock/claude_cwd" 2>/dev/null)" == "$(cd "$repo" && pwd -P)")"
-check "AC4: handover is claude's first message" \
-  "$(yes_if grep -q '#11' "$mock/claude_arg")"
+check "#108 AC2: handover is the new claude's first message" \
+  "$(yes_if bash -c 'grep -q "#11" "$1" && grep -q "You are the foreman" "$1"' _ "$mock/claude_arg")"
 teardown
 
 # ------------------------------------------------------------------
-# AC5: failed spawn keeps the old session and names the failed step
+# #108 AC3: a failure before the old claude is closed names the step and closes nothing
 
-setup
-out="$(MOCK_REX_FAIL=new run_script run)"; rc=$?
-check "AC5: spawn failure -> non-zero exit" "$(yes_if test "$rc" -ne 0)"
-check "AC5: spawn failure -> error names the spawn step" "$(yes_if grep -qi 'spawn' <<< "$out")"
-check "AC5: spawn failure -> old session not killed" "$(yes_if bash -c '! grep -q "^session kill" "$1"' _ "$mock/rex.log")"
-check "AC5: spawn failure -> no handover comment, so the merge window is not reset" "$(yes_if test ! -f "$mock/comment_body")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_FAIL=capture run_script run)"
-check "AC5: no claude prompt -> error names the verify step" "$(yes_if grep -qi 'verify' <<< "$out")"
-check "AC5: verify failure -> new session rolled back" "$(yes_if grep -q "^session kill -- session:new1$" "$mock/rex.log")"
-check "AC5: verify failure -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
-check "AC5: verify failure -> old session not killed" "$(yes_if bash -c '! grep -q "session kill -- session:old" "$1"' _ "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_FAIL=rename run_script run)"
-check "AC5: rename failure -> error names the rename step" "$(yes_if grep -qi 'rename' <<< "$out")"
-check "AC5: rename failure -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
-check "AC5: rename failure -> new session rolled back, old kept" \
-  "$(yes_if bash -c 'grep -q "^session kill -- session:new1$" "$1" && ! grep -q "session:old" <(grep "^session kill" "$1")' _ "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_GH_FAIL=comment run_script run)"; rc=$?
-check "AC5: comment failure -> non-zero, names the post step" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -qi "post handover comment" <<< "$2"' _ "$rc" "$out")"
-check "AC5: comment failure -> new session rolled back, old kept" \
-  "$(yes_if bash -c 'grep -q "^session kill -- session:new1$" "$1" && ! grep -q "session:old" <(grep "^session kill" "$1")' _ "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_FAIL=kill run_script run)"; rc=$?
-check "AC5: old-session kill failure -> non-zero and says two foremen are running" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -qi "two foremen" <<< "$2"' _ "$rc" "$out")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_FAIL=ls run_script run)"
-check "AC5: rex session ls failure -> names the list step, nothing spawned" \
-  "$(yes_if bash -c 'grep -qi "list Rex sessions" <<< "$1" && ! grep -q "^new" "$2"' _ "$out" "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_WHOAMI=session:other run_script run)"
-check "AC6: REX_SESSION differs from rex whoami -> refuse before spawning" \
-  "$(yes_if bash -c 'grep -qi "kill target" <<< "$1" && ! grep -q "^new" "$2"' _ "$out" "$mock/rex.log")"
-teardown
+nothing_closed() { yes_if bash -c '! grep -qE "^send" "$1" && kill -0 "$2" 2>/dev/null' _ "$mock/rex.log" "$CLAUDE_PID"; }
 
 setup
 out="$(MOCK_GH_FAIL=merged run_script run)"; rc=$?
-check "AC5: gh failure -> run exits non-zero" "$(yes_if test "$rc" -ne 0)"
-check "AC5: gh failure -> error names the collect step" "$(yes_if grep -qi 'collect' <<< "$out")"
-check "AC5: gh failure -> no handover with a wrong none is posted" "$(yes_if test ! -f "$mock/comment_body")"
-check "AC5: gh failure -> nothing spawned or killed" "$(yes_if bash -c '! grep -qE "^(new|session kill)" "$1"' _ "$mock/rex.log")"
+check "#108 AC3: gh failure -> non-zero, names the collect step" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: collect" <<< "$2"' _ "$rc" "$out")"
+check "#108 AC3: gh failure -> no handover with a wrong none is posted" "$(yes_if test ! -f "$mock/comment_body")"
+check "#108 AC3: gh failure -> old claude keeps running, nothing sent to the pane" "$(nothing_closed)"
 out="$(MOCK_GH_FAIL=merged run_script check)"; rc=$?
 check "AC1: gh failure -> check errors instead of reporting 0 merged" \
   "$(yes_if bash -c '[[ "$1" -ne 0 ]] && ! grep -q "0 lanes merged" <<< "$2"' _ "$rc" "$out")"
+out="$(MOCK_GH_FAIL=comment run_script run)"; rc=$?
+check "#108 AC3: comment failure -> non-zero, names the post step" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: post handover comment" <<< "$2"' _ "$rc" "$out")"
+check "#108 AC3: comment failure -> old claude keeps running, nothing sent to the pane" "$(nothing_closed)"
+out="$(MOCK_WHOAMI=session:other run_script run)"
+check "#108 AC3: REX_SESSION differs from rex whoami -> names the target step, nothing closed" \
+  "$(yes_if bash -c 'grep -q "handover failed at step: check handover target" <<< "$1"' _ "$out")"
+check "#108 AC3: whoami mismatch -> old claude keeps running" "$(nothing_closed)"
+out="$(MOCK_OWN_BLOCK=block:someone-else run_script run)"
+check "#108 AC3: this pane not in the session -> names the target step, nothing closed" \
+  "$(yes_if bash -c 'grep -q "check handover target" <<< "$1" && ! grep -qE "^send" "$2"' _ "$out" "$mock/rex.log")"
+teardown
+
+setup
+out="$(MOCK_NO_EXIT=1 run_script run)"
+check "#108 AC3: old claude ignores /exit -> names the close step and starts nothing" \
+  "$(yes_if bash -c 'grep -q "handover failed at step: close old claude" <<< "$1" && ! grep -q "claude \"\$(cat" "$2"' _ "$out" "$mock/rex.log")"
+check "#108 AC3: old claude ignores /exit -> it keeps running" "$(yes_if kill -0 "$CLAUDE_PID")"
+teardown
+
+setup
+# claude started by "bash -c": its pane would close when claude exits, so no in-place restart.
+bash -c 'sleep 300 >/dev/null 2>&1 & echo $! > "$1"; wait' _ "$T/cpid" >/dev/null 2>&1 &
+for ((i = 0; i < 50; i++)); do [[ -s "$T/cpid" ]] && break; sleep 0.1; done
+kill "$CLAUDE_PID" 2>/dev/null; CLAUDE_PID="$(cat "$T/cpid")"
+out="$(run_script run)"; rc=$?
+check "#108 AC3: claude's parent runs a -c command -> refuses naming the step, nothing closed" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: check pane shell" <<< "$2"' _ "$rc" "$out")"
+check "#108 AC3: -c parent -> old claude keeps running, nothing sent" "$(nothing_closed)"
+pkill -P "$(ps -o ppid= -p "$CLAUDE_PID" | tr -d ' ')" sleep 2>/dev/null
 teardown
 
 # ------------------------------------------------------------------
-# AC6: old session killed last, after verify and rename
+# #108 AC4: new claude fails to start -> shell prompt, manual command, saved handover file
 
 setup
-run_script run > /dev/null
-order="$(cut -d' ' -f1-2 "$mock/rex.log" | grep -E '^(new|capture|session (rename|kill))' | tr '\n' ',')"
-check "AC6: order is new, capture (claude prompt), rename, kill" \
-  "$(yes_if bash -c '[[ "$1" == new*,capture*,"session rename","session kill", ]]' _ "$order")"
-check "AC6: kill targets the old session and is the last rex call" \
-  "$(yes_if test "$(tail -1 "$mock/rex.log")" == "session kill -- session:old")"
+out="$(MOCK_SCREEN=shell run_script run)"; rc=$?
+file="$(sed -n 's/^handover text: //p' <<< "$out" | head -1)"
+check "#108 AC4: handover text saved in a file whose path is printed" \
+  "$(yes_if bash -c 'test -n "$1" && grep -q "#11" "$1"' _ "$file")"
+check "#108 AC4: helper reports the failed start step" \
+  "$(yes_if grep -q 'handover failed at step: start new claude' <<< "$out")"
+check "#108 AC4: pane is sent ctrl+c after the start, back to a shell prompt" \
+  "$(yes_if bash -c 'grep -A99 "claude \"\$(cat" "$1" | grep -q "^send-key .* ctrl+c"' _ "$mock/rex.log")"
+printed="$(grep '^send ' "$mock/rex.log" | tail -1)"
+check "#108 AC4: pane prints the exact start command and the file path" \
+  "$(yes_if bash -c '[[ "$1" == *printf* && "$1" == *"claude"*"cat"* && "$1" == *"$2"* ]]' _ "$printed" "$(basename "$file")")"
+check "#108 AC4: printed start command is the one typed before" \
+  "$(yes_if bash -c 'bash -c "${1#send -s session:old -b block:old1 }" | grep -qF -- "$2"' _ "$printed" "$(start_line | sed 's/^echo [^;]*; //')")"
+teardown
+
+# ------------------------------------------------------------------
+# #108 AC6: folder-trust dialog in the new start -> same message as before
+
+setup
+out="$(MOCK_SCREEN=trust run_script run)"
+check "#108 AC6: folder-trust dialog -> step fails with the folder-trust message" \
+  "$(yes_if bash -c 'grep -q "claude is showing the folder-trust dialog for $2; trust it once by hand, then rerun" <<< "$1"' _ "$out" "$(cd "$repo" && pwd -P)")"
+check "#108 AC6: folder-trust message is printed in the pane" \
+  "$(yes_if bash -c 'grep "^send " "$1" | tail -1 | grep -q "folder-trust"' _ "$mock/rex.log")"
+teardown
+
+setup
+out="$(MOCK_SCREEN=glyph-in-text run_script run)"
+check "AC5: prompt glyph only in handover text -> start check still fails" \
+  "$(yes_if grep -q 'start new claude' <<< "$out")"
 teardown
 
 # ------------------------------------------------------------------
@@ -326,37 +364,6 @@ check "AC3: two handover issues -> fails instead of picking one" \
 teardown
 
 setup
-out="$(MOCK_LANE_APPEARS="$repo/.worktrees/60-late" run_script run)"
-check "AC2: lane started mid-handover -> abort before kill, new session rolled back" \
-  "$(yes_if bash -c 'grep -q "60-late" <<< "$1" && grep -q "^session kill -- session:new1$" "$2" && ! grep -q "session kill -- session:old" "$2"' _ "$out" "$mock/rex.log")"
-check "AC2: lane started mid-handover -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
-teardown
-
-setup
-out="$(MOCK_LANE_ON_COMMENT="$repo/.worktrees/61-racer" run_script run)"; rc=$?
-check "AC2: lane started during the comment post -> rollback, old kept, says comment was posted" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "61-racer" <<< "$2" && grep -q "already posted" <<< "$2" && grep -q "^session kill -- session:new1$" "$3" && ! grep -q "session kill -- session:old" "$3"' _ "$rc" "$out" "$mock/rex.log")"
-teardown
-
-setup
-out="$(MOCK_OWN_BLOCK=block:someone-else run_script run)"
-check "AC6: live session but this pane not in it -> refuse before spawning" \
-  "$(yes_if bash -c 'grep -qi "kill target" <<< "$1" && ! grep -q "^new" "$2"' _ "$out" "$mock/rex.log")"
-out="$(MOCK_SCREEN=trust run_script run)"
-check "AC5: folder-trust dialog -> verify fails naming it, rollback, old kept" \
-  "$(yes_if bash -c 'grep -qi "folder-trust" <<< "$1" && grep -q "^session kill -- session:new1$" "$2" && ! grep -q "session kill -- session:old" "$2"' _ "$out" "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_SCREEN=glyph-in-text run_script run)"
-check "AC5: prompt glyph only in handover text -> verify still fails" \
-  "$(yes_if grep -qi 'verify' <<< "$out")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_NEW_NOID=found run_script run)"
-check "AC5: rex new returns no id -> new session found by temp label and killed" \
-  "$(yes_if bash -c 'grep -q "no session id" <<< "$1" && grep -q "^session kill -- session:new1$" "$2" && ! grep -q "session kill -- session:old" "$2"' _ "$out" "$mock/rex.log")"
-: > "$mock/rex.log"
-out="$(MOCK_REX_NEW_NOID=lost run_script run)"
-check "AC5: rex new returns no id and none found -> tells the PO what to check, kills nothing" \
-  "$(yes_if bash -c 'grep -q "rex session ls" <<< "$1" && ! grep -q "^session kill" "$2"' _ "$out" "$mock/rex.log")"
 run_script run --questions $'first line\nsecond line' > /dev/null
 check "AC3: multi-line --questions keeps a space between lines" \
   "$(yes_if grep -q 'Unanswered PO questions: first line second line' "$mock/comment_body")"
@@ -403,9 +410,10 @@ run_split() {
   printf '#!/usr/bin/env bash\n[[ $# -eq 0 ]] && exec %q %q\nexec %q "$@"\n' \
     "$REAL_MKTEMP" "$T/tmp/tmp.XXXXXX" "$REAL_MKTEMP" > "$bin/mktemp"
   chmod +x "$bin/mktemp"
-  (cd "$repo" && PATH="$bin:$PATH" MOCK_DIR="$mock" FOREMAN_MEMORY_DIR="$T/memory" \
-    REX_SESSION="session:old" REX_BLOCK="block:old1" FOREMAN_VERIFY_TRIES=2 FOREMAN_VERIFY_DELAY=0 \
-    bash "$SCRIPT" "$@" > "$T/out" 2> "$T/err")
+  local rc
+  (cd "$repo" && script_env bash "$SCRIPT" "$@" > "$T/out" 2> "$T/err"); rc=$?
+  wait_helper "$(cat "$T/out")" > /dev/null
+  return "$rc"
 }
 tmp_count() { find "$T/tmp" -type f | wc -l | tr -d ' '; }
 
@@ -444,6 +452,11 @@ section="$(sed -n '/^## Session end/,/^## /p' "$FOREMAN_MD")"
 check "AC8: section names the trigger (3rd lane merged)" "$(yes_if grep -qi '3rd lane merged' <<< "$section")"
 check "AC8: section has a checklist" "$(yes_if grep -q '^- \[ \]' <<< "$section")"
 check "AC8: section names the script path" "$(yes_if grep -q 'scripts/foreman-handover' <<< "$section")"
+
+check "#108 AC7: section says claude restarts in the same pane via /exit" \
+  "$(yes_if bash -c 'grep -q "/exit" <<< "$1" && grep -qi "same pane" <<< "$1"' _ "$section")"
+check "#108 AC7: section no longer mentions a new session, a rename or a kill" \
+  "$(yes_if bash -c '! grep -qiE "new (rex )?session|renam|kill" <<< "$1"' _ "$section")"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
