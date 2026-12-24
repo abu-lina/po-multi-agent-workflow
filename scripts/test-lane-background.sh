@@ -596,6 +596,44 @@ out="$(lane start 101 alpha claude opus --background)"; wait_bg 101-alpha
 check "#96 AC7: start --background warns when the UI check fails" "$(yes_if grep -qi 'UI check failed' <<< "$out")"
 rm -f "$mock/ghfail"
 
+# #96 AC8: the runner removes its pidfile when it exits; a stale pidfile never kills an unrelated group
+pids="$repo/.git/lane-pids"
+mock_reset
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: a runner that exits normally removes its pidfile" "$(yes_if [ ! -e "$pids/101-alpha" ])"
+echo 1 > "$mock/rc"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: a runner that exits with an error removes its pidfile" "$(yes_if [ ! -e "$pids/101-alpha" ])"
+mock_reset
+# An unrelated group outside the lane whose leader has exited: the shape of a reused runner PID.
+(cd /tmp && set -m && bash -c 'sleep 30 & echo $! > "$1"' _ "$mock/unrel.pid" &)
+upid="$(pid_file unrel.pid)"; ugid="$(ps -o pgid= -p "$upid" | tr -d ' ')"
+echo "$ugid" > "$pids/101-alpha"
+lane start 101 --background > /dev/null; wait_bg 101-alpha
+check "#96 AC8: restart leaves an unrelated group named by a stale pidfile alone" "$(yes_if running "$upid")"
+echo "$ugid" > "$pids/101-alpha"
+lane 'done' 101 --force > /dev/null 2>&1
+check "#96 AC8: done leaves an unrelated group named by a stale pidfile alone" "$(yes_if running "$upid")"
+kill -9 "$upid" 2>/dev/null
+
+# #96 AC9: lane-pids is created with mode 700; a symlink at the pidfile path makes start refuse
+mock_reset
+rm -rf "$pids"
+lane start 101 alpha --background > /dev/null; wait_bg 101-alpha
+check "#96 AC9: start --background creates .git/lane-pids with mode 700" "$(yes_if [ "$(stat -f %Lp "$pids")" == 700 ])"
+echo orig > "$T/victim3"; rm -f "$pids/101-alpha"; ln -s "$T/victim3" "$pids/101-alpha"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane start 101 --background)"; rc=$?
+check "#96 AC9: start --background refuses a symlinked pidfile" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi symlink <<< "$2"' _ "$rc" "$out")"
+check "#96 AC9: no claude runs with a symlinked pidfile" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+check "#96 AC9: nothing is written through a symlinked pidfile" "$(yes_if [ "$(cat "$T/victim3")" == orig ])"
+rm -f "$pids/101-alpha"
+
+# #96 AC10: the comment at the runner's .lane.log open says a late FIFO hangs the runner with no signal
+check "#96 AC10: the .lane.log comment says a FIFO hangs the runner before claude starts, lane shows running" \
+  "$(yes_if bash -c 'grep -q "hangs the runner before claude starts" "$1" && grep -q "shows running until done" "$1"' _ "$SCRIPTS/lane.sh")"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" == 0 ]] || exit 1
