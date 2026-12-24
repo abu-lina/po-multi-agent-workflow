@@ -59,6 +59,7 @@ case "$args" in
   *"label:retro"*) [[ "${MOCK_GH_FAIL:-}" == retro ]] && exit 1; cat "$m/retro.json" ;;
   "api user"*) echo "${MOCK_GH_LOGIN:-po-owner}" ;;
   "issue comment 7"*) [[ "${MOCK_GH_FAIL:-}" == comment ]] && exit 1
+    kill -0 "$MOCK_CLAUDE_PID" 2>/dev/null && touch "$m/comment_while_claude_alive"
     [[ -n "${MOCK_LANE_ON_COMMENT:-}" ]] && mkdir -p "$MOCK_LANE_ON_COMMENT"; cat > "$m/comment_body"; echo "https://github.com/o/r/issues/7#issuecomment-1" ;;
   *) echo "gh stub: unexpected: $args" >&2; exit 1 ;;
 esac
@@ -92,6 +93,7 @@ case "$1" in
       trust) printf ' Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n' ;;
       glyph-in-text) printf 'Next issues: #33 ❯ fake prompt\n❯\n' ;;
       shell) printf 'bash: claude: command not found\n$ \n' ;;
+      slow) printf ' Loading...\n' ;;
     esac ;;
   *) exit 0 ;;
 esac
@@ -125,19 +127,21 @@ trap 'rm -rf "${T:-}"' EXIT
 script_env() {
   env PATH="$bin:$PATH" MOCK_DIR="$mock" MOCK_CLAUDE_PID="$CLAUDE_PID" FOREMAN_CLAUDE_PID="$CLAUDE_PID" \
     FOREMAN_MEMORY_DIR="$T/memory" TMPDIR="$T" REX_SESSION="session:old" REX_BLOCK="block:old1" \
+    FOREMAN_PANE_TTY="$mock/pane" \
     FOREMAN_VERIFY_TRIES=2 FOREMAN_EXIT_TRIES=50 FOREMAN_VERIFY_DELAY=0.1 "$@"
 }
 
-# Wait for the detached restart helper named in the script's output, then print its log.
+# Wait for the detached restart helper named in the script's output to exit, then print
+# what it wrote to the pane's terminal.
 wait_helper() {
-  local log i
-  log="$(sed -n 's/^restart log: //p' <<< "$1")"
-  [[ -n "$log" ]] || return 0
+  local pid i
+  pid="$(sed -n 's/^restart helper: pid //p' <<< "$1")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   for ((i = 0; i < 100; i++)); do
-    grep -qE '^done|handover failed' "$log" 2>/dev/null && break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
-  cat "$log" 2>/dev/null
+  cat "$mock/pane" 2>/dev/null
 }
 
 run_script() {
@@ -200,6 +204,9 @@ check "AC2: open worktree -> check reports the block instead of proposing" \
 touch "$repo/.worktrees/50-foo/.lane-signal"
 out="$(run_script run)"
 check "AC2: unread .lane-signal -> named in the refusal" "$(yes_if grep -q '.lane-signal' <<< "$out")"
+out="$(cd "$repo" && script_env env -u REX_SESSION bash "$SCRIPT" run 2>&1)"
+check "#108 AC11: REX_SESSION unset and a lane active -> refusal names the lane" \
+  "$(yes_if grep -q '50-foo' <<< "$out")"
 teardown
 
 # ------------------------------------------------------------------
@@ -229,8 +236,8 @@ teardown
 
 setup
 out="$(run_script run)"; rc=$?
-check "#108 AC1: run succeeds and the helper reports done" \
-  "$(yes_if bash -c '[[ "$1" -eq 0 ]] && grep -q "^done" <<< "$2"' _ "$rc" "$out")"
+check "#108 AC1: run succeeds and the helper reports no failure" \
+  "$(yes_if bash -c '[[ "$1" -eq 0 ]] && ! grep -q "handover failed" <<< "$2" && grep -q "claude \"\$(cat" "$3"' _ "$rc" "$out" "$mock/rex.log")"
 check "#108 AC1+AC8: no rex session new, rename or kill call" \
   "$(yes_if bash -c '! grep -qE "^(new|session (new|rename|kill))( |$)" "$1"' _ "$mock/rex.log")"
 check "#108 AC2: the old claude has exited" "$(yes_if bash -c '! kill -0 "$1" 2>/dev/null' _ "$CLAUDE_PID")"
@@ -264,10 +271,6 @@ check "#108 AC3: gh failure -> old claude keeps running, nothing sent to the pan
 out="$(MOCK_GH_FAIL=merged run_script check)"; rc=$?
 check "AC1: gh failure -> check errors instead of reporting 0 merged" \
   "$(yes_if bash -c '[[ "$1" -ne 0 ]] && ! grep -q "0 lanes merged" <<< "$2"' _ "$rc" "$out")"
-out="$(MOCK_GH_FAIL=comment run_script run)"; rc=$?
-check "#108 AC3: comment failure -> non-zero, names the post step" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: post handover comment" <<< "$2"' _ "$rc" "$out")"
-check "#108 AC3: comment failure -> old claude keeps running, nothing sent to the pane" "$(nothing_closed)"
 out="$(MOCK_WHOAMI=session:other run_script run)"
 check "#108 AC3: REX_SESSION differs from rex whoami -> names the target step, nothing closed" \
   "$(yes_if bash -c 'grep -q "handover failed at step: check handover target" <<< "$1"' _ "$out")"
@@ -277,17 +280,45 @@ check "#108 AC3: this pane not in the session -> names the target step, nothing 
   "$(yes_if bash -c 'grep -q "check handover target" <<< "$1" && ! grep -qE "^send" "$2"' _ "$out" "$mock/rex.log")"
 teardown
 
+# ------------------------------------------------------------------
+# #108 AC9: close failures show in the foreman pane; the comment waits for the old claude to exit
+
 setup
-out="$(MOCK_NO_EXIT=1 run_script run)"
-check "#108 AC3: old claude ignores /exit -> names the close step and starts nothing" \
-  "$(yes_if bash -c 'grep -q "handover failed at step: close old claude" <<< "$1" && ! grep -q "claude \"\$(cat" "$2"' _ "$out" "$mock/rex.log")"
-check "#108 AC3: old claude ignores /exit -> it keeps running" "$(yes_if kill -0 "$CLAUDE_PID")"
+MOCK_NO_EXIT=1 run_script run > /dev/null
+check "#108 AC9: old claude ignores /exit -> failure printed in the foreman pane" \
+  "$(yes_if grep -q "handover failed at step: close old claude" "$mock/pane")"
+check "#108 AC9: old claude ignores /exit -> starts nothing" \
+  "$(yes_if bash -c '! grep -q "claude \"\$(cat" "$1"' _ "$mock/rex.log")"
+check "#108 AC9: old claude ignores /exit -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
+check "#108 AC9: old claude ignores /exit -> it keeps running" "$(yes_if kill -0 "$CLAUDE_PID")"
+teardown
+
+setup
+MOCK_REX_FAIL=send run_script run > /dev/null
+check "#108 AC9: rex send fails -> failure printed in the foreman pane" \
+  "$(yes_if grep -q "handover failed at step: close old claude (rex send failed)" "$mock/pane")"
+check "#108 AC9: rex send fails -> no handover comment posted" "$(yes_if test ! -f "$mock/comment_body")"
+check "#108 AC9: rex send fails -> old claude keeps running" "$(yes_if kill -0 "$CLAUDE_PID")"
+teardown
+
+setup
+run_script run > /dev/null
+check "#108 AC9: comment posted only after the old claude exited" \
+  "$(yes_if bash -c 'test -f "$1/comment_body" && test ! -f "$1/comment_while_claude_alive"' _ "$mock")"
+teardown
+
+setup
+MOCK_GH_FAIL=comment run_script run > /dev/null
+check "#108 AC9: comment fails after the exit -> pane names the post step" \
+  "$(yes_if grep -q "handover failed at step: post handover comment" "$mock/pane")"
+check "#108 AC9: comment fails -> new claude not started, pane shows the start command" \
+  "$(yes_if bash -c '! grep -q "claude \"\$(cat" "$1" && grep -q "claude \"\$(cat" "$2"' _ "$mock/rex.log" "$mock/pane")"
 teardown
 
 setup
 out="$(MOCK_EXIT_ON=2 run_script run)"
 check "#108 AC2: a /exit that lands mid-turn is sent again until the old claude exits" \
-  "$(yes_if bash -c 'grep -q "^done" <<< "$1" && [[ "$(grep -c "/exit$" "$2")" -eq 2 ]]' _ "$out" "$mock/rex.log")"
+  "$(yes_if bash -c '! grep -q "handover failed" <<< "$1" && [[ "$(grep -c "/exit$" "$2")" -eq 2 ]]' _ "$out" "$mock/rex.log")"
 teardown
 
 setup
@@ -307,19 +338,25 @@ teardown
 # #108 AC4: new claude fails to start -> shell prompt, manual command, saved handover file
 
 setup
-out="$(MOCK_SCREEN=shell run_script run)"; rc=$?
-file="$(sed -n 's/^handover text: //p' <<< "$out" | head -1)"
-check "#108 AC4: handover text saved in a file whose path is printed" \
+MOCK_SCREEN=shell run_script run > /dev/null
+file="$(sed -n 's/.*handover text: //p' "$mock/pane" | head -1)"
+check "#108 AC4: handover text saved in a file whose path is printed in the pane" \
   "$(yes_if bash -c 'test -n "$1" && grep -q "#11" "$1"' _ "$file")"
-check "#108 AC4: helper reports the failed start step" \
-  "$(yes_if grep -q 'handover failed at step: start new claude' <<< "$out")"
-check "#108 AC4: pane is sent ctrl+c after the start, back to a shell prompt" \
-  "$(yes_if bash -c 'grep -A99 "claude \"\$(cat" "$1" | grep -q "^send-key .* ctrl+c"' _ "$mock/rex.log")"
-printed="$(grep '^send ' "$mock/rex.log" | tail -1)"
-check "#108 AC4: pane prints the exact start command and the file path" \
-  "$(yes_if bash -c '[[ "$1" == *printf* && "$1" == *"claude"*"cat"* && "$1" == *"$2"* ]]' _ "$printed" "$(basename "$file")")"
-check "#108 AC4: printed start command is the one typed before" \
-  "$(yes_if bash -c 'bash -c "${1#send -s session:old -b block:old1 }" | grep -qF -- "$2"' _ "$printed" "$(start_line | sed 's/^echo [^;]*; //')")"
+check "#108 AC4: pane names the failed start step" \
+  "$(yes_if grep -q 'handover failed at step: start new claude' "$mock/pane")"
+check "#108 AC4: pane prints the exact start command typed before" \
+  "$(yes_if grep -qF -- "$(start_line | sed 's/^echo [^;]*; //')" "$mock/pane")"
+teardown
+
+# ------------------------------------------------------------------
+# #108 AC10: a slow new claude is reported and left running
+
+setup
+MOCK_SCREEN=slow run_script run > /dev/null
+check "#108 AC10: no input box within the wait -> reported in the pane" \
+  "$(yes_if grep -q 'no claude input prompt' "$mock/pane")"
+check "#108 AC10: no input box within the wait -> no ctrl+c sent" \
+  "$(yes_if bash -c '! grep -q "ctrl+c" "$1"' _ "$mock/rex.log")"
 teardown
 
 # ------------------------------------------------------------------
@@ -330,7 +367,7 @@ out="$(MOCK_SCREEN=trust run_script run)"
 check "#108 AC6: folder-trust dialog -> step fails with the folder-trust message" \
   "$(yes_if bash -c 'grep -q "claude is showing the folder-trust dialog for $2; trust it once by hand" <<< "$1"' _ "$out" "$(cd "$repo" && pwd -P)")"
 check "#108 AC6: folder-trust message is printed in the pane" \
-  "$(yes_if bash -c 'grep "^send " "$1" | tail -1 | grep -q "folder-trust"' _ "$mock/rex.log")"
+  "$(yes_if grep -q "folder-trust" "$mock/pane")"
 teardown
 
 setup
@@ -435,8 +472,9 @@ REAL_MKTEMP="$(command -v mktemp)"
 run_split() {
   kill -0 "$CLAUDE_PID" 2>/dev/null || fake_claude
   rm -rf "$T/tmp"; mkdir -p "$T/tmp"
-  printf '#!/usr/bin/env bash\n[[ $# -eq 0 ]] && exec %q %q\nexec %q "$@"\n' \
-    "$REAL_MKTEMP" "$T/tmp/tmp.XXXXXX" "$REAL_MKTEMP" > "$bin/mktemp"
+  # Template calls keep their basename but move to $T/tmp too.
+  printf '#!/usr/bin/env bash\n[[ $# -eq 0 ]] && exec %q %q\nexec %q %q/"$(basename "${@: -1}")"\n' \
+    "$REAL_MKTEMP" "$T/tmp/tmp.XXXXXX" "$REAL_MKTEMP" "$T/tmp" > "$bin/mktemp"
   chmod +x "$bin/mktemp"
   local rc
   (cd "$repo" && script_env bash "$SCRIPT" "$@" > "$T/out" 2> "$T/err"); rc=$?
@@ -449,7 +487,7 @@ setup
 run_split run; rc=$?
 check "#53 AC1+AC4: run succeeds and writes nothing to stderr" \
   "$(yes_if bash -c '[[ "$1" -eq 0 && ! -s "$2" ]]' _ "$rc" "$T/err")"
-check "#53 AC2: run leaves no temp file behind" "$(yes_if test "$(tmp_count)" -eq 0)"
+check "#53 AC2 + #108 AC12: successful run leaves no temp file or log behind" "$(yes_if test "$(tmp_count)" -eq 0)"
 run_split check
 check "#53 AC2: check leaves no temp file behind" "$(yes_if test "$(tmp_count)" -eq 0)"
 check "#53 AC4: check writes nothing to stderr" "$(yes_if test ! -s "$T/err")"
@@ -462,6 +500,42 @@ check "#53 AC3: build_body fails after mktemp -> run fails naming the collect st
 check "#53 AC3: build_body fails at a later gh call -> no temp file left" "$(yes_if test "$(tmp_count)" -eq 0)"
 check "#53 AC3: build_body failure -> no unbound variable error" \
   "$(yes_if bash -c '! grep -q "unbound variable" "$1"' _ "$T/err")"
+teardown
+
+setup
+MOCK_NO_EXIT=1 run_split run
+check "#108 AC12: old claude ignores /exit -> no temp file or log left" "$(yes_if test "$(tmp_count)" -eq 0)"
+teardown
+
+setup
+MOCK_SCREEN=shell run_split run
+kept="$(sed -n 's/.*handover text: //p' "$mock/pane" | head -1)"
+check "#108 AC12: new claude fails to start -> only the printed handover file is left" \
+  "$(yes_if bash -c '[[ "$1" -eq 1 && -f "$2" && "$2" == "$3"/tmp/* ]]' _ "$(tmp_count)" "$kept" "$T")"
+teardown
+
+# ------------------------------------------------------------------
+# #108 AC13: the internal restart entry point validates its arguments like run
+
+setup
+hfile="$T/foreman-handover.test"; printf 'x\n' > "$hfile"
+restart_direct() { (cd "$repo" && script_env bash "$SCRIPT" _restart "$@" 2>&1); }
+refused() { yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: $3" <<< "$2" && ! grep -qE "^send" "$4" && kill -0 "$5"' \
+  _ "$1" "$2" "$3" "$mock/rex.log" "$CLAUDE_PID"; }
+out="$(restart_direct 'bad;session' block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"
+check "#108 AC13: invalid session -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
+out="$(restart_direct session:other block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"
+check "#108 AC13: session differs from rex whoami -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
+out="$(restart_direct session:old 'block:x y' "$CLAUDE_PID" 7 "$hfile" 1)"
+check "#108 AC13: invalid block -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
+out="$(restart_direct session:old block:someone-else "$CLAUDE_PID" 7 "$hfile" 1)"
+check "#108 AC13: block not in the session -> refused, nothing sent" "$(refused $? "$out" "check handover target")"
+out="$(restart_direct session:old block:old1 abc 7 "$hfile" 1)"
+check "#108 AC13: non-numeric pid -> refused, nothing sent" "$(refused $? "$out" "find this claude process")"
+keep="$CLAUDE_PID"; fake_claude orphan
+out="$(restart_direct session:old block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
+CLAUDE_PID="$keep"
+check "#108 AC13: pid not under an interactive shell -> refused, nothing sent" "$(refused $rc "$out" "check pane shell")"
 teardown
 
 setup
