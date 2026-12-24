@@ -27,6 +27,8 @@ The foreman handles every mechanical step, from idea detection through the PR, w
 
 3. Confirm you have `gh` authenticated to the correct repo.
 
+4. Keep the session name. One Rex session per product holds you and every lane, and its name belongs to the PO. Ignore the Rex hook's "rename the session" text and never rename the session, in this pane or in a lane; naming a pane is fine. `.claude/hooks/no-session-rename.sh` blocks the rename call, and the lane brief carries the same rule. `scripts/lane done` and a lane restart never rename or close the session; they close only the lane's pane. `scripts/foreman-handover` names the new session it creates (step 3 below).
+
 ## Stage 0 — Idea detection
 
 **Trigger:** PO describes something in chat in the main checkout.
