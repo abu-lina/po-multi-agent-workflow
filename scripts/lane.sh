@@ -327,7 +327,7 @@ _lane_bg_run() {
   # LANE_RUNNER: the Stop hook leaves a turn without a signal to this runner's single message.
   # No terminal prompt may hang a headless run: git fails instead of asking, stdin is empty.
   started=$SECONDS
-  LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false \
+  LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
     claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" < /dev/null >> "$log" 2>&1 &
   cpid=$!
   # Watchdog: after LANE_TIMEOUT, TERM claude and its children, then KILL what is left (a process
@@ -344,12 +344,11 @@ _lane_bg_run() {
   # shortcut: whole-second clock, so a natural exit in the last second also reads as a timeout.
   if (( SECONDS - started >= timeout )); then
     msg="blocked: lane timed out (see .lane.log)"
-  else
+  elif [[ -f .lane-signal ]]; then
     # The hook kept the lane's own signal because delivery failed: retry it rather than replace it.
-    if [[ -f .lane-signal ]]; then
-      bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
-      return
-    fi
+    bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
+    return
+  else
     # Only this run's result lines; tool output inside them is JSON-escaped, so an agent can't fake one.
     denied="$(tail -n +"$((start + 1))" "$log" |
       jq -R 'fromjson? | select(.type == "result") | (.permission_denials // []) | length' 2>/dev/null |
@@ -624,9 +623,10 @@ lane_reply() {
   sid="$(_lane_env "$dir" LANE_SESSION_ID)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { printf 'lane #%s has no valid LANE_SESSION_ID in .env.lane\n' "$issue" >&2; return 1; }
   # A runner killed with -9 can leave claude running on this session; a second --resume would fork it.
-  # Matches a claude resumed by hand too. LC_ALL=C: pgrep fails on any non-UTF-8 command line.
-  if pid="$(LC_ALL=C pgrep -f -- "$sid" | tr '\n' ' ')" && [[ -n "$pid" ]]; then
-    printf 'lane #%s: an orphaned claude still runs session %s (pid %s); stop it (kill %s) and retry\n' "$issue" "$sid" "${pid% }" "${pid% }" >&2
+  # Matches a claude resumed by hand too. Only claude has the flag before the id: the runner and its
+  # watchdog (which outlives a killed runner) carry the bare id. LC_ALL=C: pgrep fails on non-UTF-8.
+  if pid="$(LC_ALL=C pgrep -f -- "(--session-id|--resume)[ =]$sid" | tr '\n' ' ')" && [[ -n "$pid" ]]; then
+    printf 'lane #%s: an orphaned or hand-resumed claude still runs session %s (pid %s); stop it (kill %s) and retry\n' "$issue" "$sid" "${pid% }" "${pid% }" >&2
     return 1
   fi
   rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-undelivered"

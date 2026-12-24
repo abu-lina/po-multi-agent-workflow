@@ -71,7 +71,7 @@ STUB
 cat <<'STUB'
 n=$(( $(cat "$MOCK_DIR/claude.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_DIR/claude.calls"
 printf '%s\n' "$@" > "$MOCK_DIR/claude.argv.$n"
-{ printf 'GIT_TERMINAL_PROMPT=%s\nGIT_ASKPASS=%s\n' "${GIT_TERMINAL_PROMPT-unset}" "${GIT_ASKPASS-unset}"
+{ printf 'GIT_TERMINAL_PROMPT=%s\nGIT_ASKPASS=%s\nGIT_SSH_COMMAND=%s\n' "${GIT_TERMINAL_PROMPT-unset}" "${GIT_ASKPASS-unset}" "${GIT_SSH_COMMAND-unset}"
   [[ /dev/stdin -ef /dev/null ]] && echo 'stdin=null'; } > "$MOCK_DIR/claude.env.$n"
 echo '{"type":"system","subtype":"init"}'
 [[ -f "$MOCK_DIR/readstdin" ]] && cat > "$MOCK_DIR/stdin.$n"
@@ -676,8 +676,9 @@ n="$(cat "$mock/claude.calls")"
 check "#117 AC2: claude runs with GIT_TERMINAL_PROMPT=0" "$(yes_if grep -qx 'GIT_TERMINAL_PROMPT=0' "$mock/claude.env.$n")"
 askpass="$(sed -n 's/^GIT_ASKPASS=//p' "$mock/claude.env.$n")"
 check "#117 AC2: claude runs with a GIT_ASKPASS that fails" "$(yes_if bash -c '[[ "$1" != unset && -n "$1" ]] && ! "$1" "Password: " < /dev/null' _ "$askpass")"
+check "#117 AC2: claude runs with ssh in batch mode" "$(yes_if grep -q '^GIT_SSH_COMMAND=.*-o BatchMode=yes$' "$mock/claude.env.$n")"
 check "#117 AC2: claude runs with stdin from /dev/null" "$(yes_if grep -qx 'stdin=null' "$mock/claude.env.$n")"
-check "#117 AC2: a run past LANE_TIMEOUT stops claude and its children" "$(yes_if bash -c '[[ -n "$1" && -n "$2" ]]' _ "$cpid" "$spid")"
+check "#117 AC2: the test found claude and its child running" "$(yes_if bash -c '[[ -n "$1" && -n "$2" ]]' _ "$cpid" "$spid")"
 check "#117 AC2: claude is gone after the timeout" "$(yes_if gone "$cpid")"
 check "#117 AC2: claude's child is gone after the timeout" "$(yes_if gone "$spid")"
 check "#117 AC2: the foreman pane gets blocked: lane timed out" "$(yes_if sent 'Lane #101: blocked: lane timed out (see .lane.log)')"
@@ -701,7 +702,15 @@ out="$(lane reply 101 "again")"; rc=$?
 check "#117 AC3: reply refuses while an orphaned claude runs" "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi orphan <<< "$2"' _ "$rc" "$out")"
 check "#117 AC3: the refusal names the orphaned claude's PID" "$(yes_if bash -c '[[ -n "$1" ]] && grep -qw -- "$1" <<< "$2"' _ "$cpid" "$out")"
 check "#117 AC3: no second claude --resume starts" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
-kill -9 -- "-$rpid" 2>/dev/null; gone "$cpid"; rm -f "$repo/.git/lane-pids/101-alpha"
+# The killed runner's watchdog lives on with the session id in its argv; once claude is gone it
+# must not block a reply.
+spid="$(cat "$mock/sleep.pid")"
+mock_reset
+kill -9 "$cpid" "$spid"; gone "$cpid"; gone "$spid"
+out="$(lane reply 101 "again")"; rc=$?
+wait_bg 101-alpha
+check "#117 AC3: reply works once the orphaned claude is gone, though the old watchdog runs" "$(yes_if bash -c '[[ $1 -eq 0 ]] && grep -qi resumed <<< "$2"' _ "$rc" "$out")"
+kill -9 -- "-$rpid" 2>/dev/null
 
 # #117 AC4: lane.md documents LANE_TIMEOUT and the orphan refusal
 check "#117 AC4: lane.md documents LANE_TIMEOUT" "$(yes_if grep -qF LANE_TIMEOUT "$SCRIPTS/../docs/agents/lane.md")"
