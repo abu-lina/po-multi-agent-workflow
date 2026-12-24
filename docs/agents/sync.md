@@ -42,5 +42,12 @@ Sync prints `skipping <file> (.workflow-ignore)` and leaves that file alone. Eve
 - **No secrets:** the workflow uses only `GITHUB_TOKEN` with `contents: write` and `pull-requests: write`.
 - **Sync PRs run no CI:** PRs opened with `GITHUB_TOKEN` don't trigger other workflows, so the PR shows no CI checks. Check out the branch and run `bash scripts/verify` before merging. A required status check on the default branch blocks the sync PR. To run CI, close and reopen the PR yourself; the reopen event comes from you, not `GITHUB_TOKEN`. Don't push fixes to `chore/workflow-sync`: the next weekly run rebuilds the branch and drops them.
 - The workflow always checks out the default branch, even when dispatched from another branch, and pushes `chore/workflow-sync` with `--force-with-lease`.
+- **Updating an open sync PR branch from a lane:** sync refuses to run in a `.worktrees/` folder unless you pass `--worktree`; the session-start hook never passes it. The branch's own `scripts/sync-workflow.sh` is older than the tag you want, so clone the template at that tag and run its `scripts/sync-workflow.sh --worktree` from the lane worktree:
+  ```bash
+  tpl="$(mktemp -d)"
+  git clone --depth 1 --branch v1.4.0 https://github.com/abu-lina/po-multi-agent-workflow.git "$tpl"
+  bash "$tpl/scripts/sync-workflow.sh" --worktree --ref v1.4.0
+  ```
+  Run it with the lane worktree as the cwd; it syncs that worktree only. Commit by explicit path and push the branch. The next weekly run still rebuilds `chore/workflow-sync`, so a manual update holds only until then.
 - **`.github/workflows` changes need a manual PR:** `GITHUB_TOKEN` can't change files under `.github/workflows/`, so sync never touches them. When `templates/sync-workflow.yml` changes, copy it into each consumer by hand in a normal PR.
 - `AGENTS.md` and `scripts/verify` are init-only and project-specific; sync never updates them. Port template changes to them by hand.
