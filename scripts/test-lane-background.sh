@@ -71,6 +71,8 @@ STUB
 cat <<'STUB'
 n=$(( $(cat "$MOCK_DIR/claude.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_DIR/claude.calls"
 printf '%s\n' "$@" > "$MOCK_DIR/claude.argv.$n"
+{ printf 'GIT_TERMINAL_PROMPT=%s\nGIT_ASKPASS=%s\nGIT_SSH_COMMAND=%s\n' "${GIT_TERMINAL_PROMPT-unset}" "${GIT_ASKPASS-unset}" "${GIT_SSH_COMMAND-unset}"
+  [[ /dev/stdin -ef /dev/null ]] && echo 'stdin=null'; } > "$MOCK_DIR/claude.env.$n"
 echo '{"type":"system","subtype":"init"}'
 [[ -f "$MOCK_DIR/readstdin" ]] && cat > "$MOCK_DIR/stdin.$n"
 # A descendant that ignores SIGTERM, and one holding the lane's dev-server port.
@@ -99,7 +101,13 @@ cat > "$bin/uuidgen" <<'STUB'
 [[ -f "$MOCK_DIR/uuidfail" ]] && exit 1
 exec /usr/bin/uuidgen "$@"
 STUB
-chmod +x "$bin/rex" "$bin/gh" "$bin/claude" "$bin/sed" "$bin/uuidgen"
+# sleep fails at once for the duration in $MOCK_DIR/sleepfail, like a sleep that gets an error.
+cat > "$bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+[[ -f "$MOCK_DIR/sleepfail" && "$1" == "$(cat "$MOCK_DIR/sleepfail")" ]] && exit 1
+exec /bin/sleep "$@"
+STUB
+chmod +x "$bin/rex" "$bin/gh" "$bin/claude" "$bin/sed" "$bin/uuidgen" "$bin/sleep"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:infra"}]}' > "$mock/labels-default.json"
 echo '{"labels":[{"name":"type:feature"},{"name":"area:ui"}]}' > "$mock/labels-103.json"
 
@@ -113,7 +121,7 @@ last_argv() { cat "$mock/claude.argv.$(cat "$mock/claude.calls")"; }
 sent() { grep -qxF -- "send -s ${2:-ses1} -b ${3:-blk1} $1" "$REX_LOG"; }
 splits() { grep -c '^split ' "$REX_LOG"; }
 mock_reset() {
-  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,ghfail,stubborn,stubborn.pid,listen,listen.pid,cdtmp,cdtmp.pid}
+  rm -f "$mock"/{sleep,sleep.pid,signal,denied,rc,rexfail,readstdin,sedfail,uuidfail,ghsleep,ghfail,stubborn,stubborn.pid,listen,listen.pid,cdtmp,cdtmp.pid,sleepfail}
   : > "$REX_LOG"
 }
 # Wait (5 s max) for a PID file the stub writes, then print the PID.
@@ -641,6 +649,131 @@ rm -f "$pids"; mv "$T/pids-real" "$pids"
 # #96 AC10: the comment at the runner's .lane.log open says a late FIFO hangs the runner with no signal
 check "#96 AC10: the .lane.log comment says a FIFO hangs the runner before claude starts, lane shows running" \
   "$(yes_if bash -c 'grep -q "hangs the runner before claude starts" "$1" && grep -q "shows running until done" "$1"' _ "$SCRIPTS/lane.sh")"
+
+# #117: background lanes can finish. Lane 101-alpha is idle here.
+settings="$SCRIPTS/../.claude/settings.json"
+# True when some Bash(...) pattern in the given permissions list matches the command, glob-style.
+perm_matches() {
+  local list="$1" cmd="$2" pat
+  while IFS= read -r pat; do
+    # shellcheck disable=SC2053 # $pat is a glob on purpose
+    [[ "$cmd" == $pat ]] && return 0
+  done < <(jq -r --arg l "$list" '.permissions[$l][] | select(startswith("Bash(")) | ltrimstr("Bash(") | rtrimstr(")")' "$settings")
+  return 1
+}
+
+# #117 AC1: the allowlist lets a background lane verify, open and ready its PR, but never merge
+for cmd in 'bash scripts/verify' 'gh pr create --draft --title "fix: x" --body-file /tmp/body.md' 'gh pr ready 12'; do
+  check "#117 AC1: the allowlist allows: $cmd" "$(yes_if perm_matches allow "$cmd")"
+done
+for cmd in 'gh pr merge' 'gh pr merge 12 --squash'; do
+  check "#117 AC1: the allowlist doesn't allow: $cmd" "$(yes_if not perm_matches allow "$cmd")"
+  check "#117 AC1: the denylist denies: $cmd" "$(yes_if perm_matches deny "$cmd")"
+done
+
+# #117 AC2: claude -p runs without a terminal prompt and stops after LANE_TIMEOUT
+mock_reset
+echo 30 > "$mock/sleep"
+LANE_TIMEOUT=1 lane reply 101 "work" > /dev/null
+spid="$(sleep_pid)"
+cpid="$(LC_ALL=C pgrep -f -- "$bin/claude .*$(env_get 101-alpha LANE_SESSION_ID)" | head -1)"
+wait_bg 101-alpha
+n="$(cat "$mock/claude.calls")"
+check "#117 AC2: claude runs with GIT_TERMINAL_PROMPT=0" "$(yes_if grep -qx 'GIT_TERMINAL_PROMPT=0' "$mock/claude.env.$n")"
+askpass="$(sed -n 's/^GIT_ASKPASS=//p' "$mock/claude.env.$n")"
+check "#117 AC2: claude runs with a GIT_ASKPASS that fails" "$(yes_if bash -c '[[ "$1" != unset && -n "$1" ]] && ! "$1" "Password: " < /dev/null' _ "$askpass")"
+check "#117 AC2: claude runs with ssh in batch mode" "$(yes_if grep -q '^GIT_SSH_COMMAND=.*-o BatchMode=yes$' "$mock/claude.env.$n")"
+check "#117 AC2: claude runs with stdin from /dev/null" "$(yes_if grep -qx 'stdin=null' "$mock/claude.env.$n")"
+check "#117 AC2: the test found claude and its child running" "$(yes_if bash -c '[[ -n "$1" && -n "$2" ]]' _ "$cpid" "$spid")"
+check "#117 AC2: claude is gone after the timeout" "$(yes_if gone "$cpid")"
+check "#117 AC2: claude's child is gone after the timeout" "$(yes_if gone "$spid")"
+check "#117 AC2: the foreman pane gets blocked: lane timed out" "$(yes_if sent 'Lane #101: blocked: lane timed out (see .lane.log)')"
+mock_reset
+calls_before="$(cat "$mock/claude.calls")"
+out="$(LANE_TIMEOUT=2h lane reply 101 "work")"; rc=$?
+check "#117 AC2: a LANE_TIMEOUT that isn't whole seconds is refused" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q LANE_TIMEOUT <<< "$2"' _ "$rc" "$out")"
+check "#117 AC2: no claude runs with an invalid LANE_TIMEOUT" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+
+# #117 AC3: reply refuses while an orphaned claude of the lane runs, and starts no second --resume
+mock_reset
+echo 30 > "$mock/sleep"
+lane reply 101 "work" > /dev/null
+sleep_pid > /dev/null
+rpid="$(cat "$repo/.git/lane-pids/101-alpha")"
+cpid="$(LC_ALL=C pgrep -f -- "$bin/claude .*$(env_get 101-alpha LANE_SESSION_ID)" | head -1)"
+kill -9 "$rpid"; gone "$rpid"
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane reply 101 "again")"; rc=$?
+check "#117 AC3: reply refuses while an orphaned claude runs" "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qi orphan <<< "$2"' _ "$rc" "$out")"
+check "#117 AC3: the refusal names the orphaned claude's PID" "$(yes_if bash -c '[[ -n "$1" ]] && grep -qw -- "$1" <<< "$2"' _ "$cpid" "$out")"
+check "#117 AC3: no second claude --resume starts" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+# The killed runner's watchdog lives on with the session id in its argv; once claude is gone it
+# must not block a reply.
+spid="$(cat "$mock/sleep.pid")"
+mock_reset
+kill -9 "$cpid" "$spid"; gone "$cpid"; gone "$spid"
+out="$(lane reply 101 "again")"; rc=$?
+wait_bg 101-alpha
+check "#117 AC3: reply works once the orphaned claude is gone, though the old watchdog runs" "$(yes_if bash -c '[[ $1 -eq 0 ]] && grep -qi resumed <<< "$2"' _ "$rc" "$out")"
+kill -9 -- "-$rpid" 2>/dev/null
+
+# #117 AC4: lane.md documents LANE_TIMEOUT and the orphan refusal
+check "#117 AC4: lane.md documents LANE_TIMEOUT" "$(yes_if grep -qF LANE_TIMEOUT "$SCRIPTS/../docs/agents/lane.md")"
+check "#117 AC4: lane.md documents the orphan refusal" "$(yes_if grep -qi 'orphan' "$SCRIPTS/../docs/agents/lane.md")"
+
+# #117 AC5: LANE_TIMEOUT above 7 days, zero or not a number is refused; a failed sleep never kills
+for t in 604801 0 abc 99999999999999999999; do
+  mock_reset
+  calls_before="$(cat "$mock/claude.calls")"
+  out="$(LANE_TIMEOUT="$t" lane reply 101 "work")"; rc=$?
+  check "#117 AC5: LANE_TIMEOUT=$t is refused, naming the limit" \
+    "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -q LANE_TIMEOUT <<< "$2" && grep -q 604800 <<< "$2"' _ "$rc" "$out")"
+  check "#117 AC5: no claude runs with LANE_TIMEOUT=$t" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+done
+mock_reset
+echo 3 > "$mock/sleep"; echo 7 > "$mock/sleepfail"; echo 'handoff: survived' > "$mock/signal"
+LANE_TIMEOUT=7 lane reply 101 "work" > /dev/null
+wait_bg 101-alpha
+check "#117 AC5: a failed watchdog sleep doesn't kill the lane" "$(yes_if sent 'Lane #101: handoff: survived')"
+check "#117 AC5: a failed watchdog sleep reports no exit or timeout" "$(yes_if not grep -qE 'lane process exited|lane timed out' "$REX_LOG")"
+
+# #117 AC6: the runner keeps an ssh command the user set; GIT_ASKPASS is /usr/bin/false
+# Runs a reply with only the given ssh settings in the environment, prints claude's GIT_SSH_COMMAND.
+ssh_env() {
+  mock_reset
+  (unset GIT_SSH_COMMAND GIT_SSH; (( $# )) && export "$@"; lane reply 101 "work" > /dev/null)
+  wait_bg 101-alpha
+  sed -n 's/^GIT_SSH_COMMAND=//p' "$mock/claude.env.$(cat "$mock/claude.calls")"
+}
+check "#117 AC6: a set GIT_SSH_COMMAND is kept as is" "$(yes_if [ "$(ssh_env GIT_SSH_COMMAND='ssh -i /k')" == 'ssh -i /k' ])"
+check "#117 AC6: with GIT_SSH set the runner sets no GIT_SSH_COMMAND" "$(yes_if [ "$(ssh_env GIT_SSH=/usr/bin/ssh)" == unset ])"
+git -C "$repo" config core.sshCommand 'ssh -i /k'
+check "#117 AC6: with core.sshCommand set the runner sets no GIT_SSH_COMMAND" "$(yes_if [ "$(ssh_env)" == unset ])"
+git -C "$repo" config --unset core.sshCommand
+git -C "$repo" config core.sshCommand ''
+check "#117 AC6: an empty core.sshCommand still gets BatchMode" "$(yes_if [ "$(ssh_env)" == 'ssh -o BatchMode=yes' ])"
+git -C "$repo" config --unset core.sshCommand
+check "#117 AC6: with no ssh command set the runner adds BatchMode" "$(yes_if [ "$(ssh_env)" == 'ssh -o BatchMode=yes' ])"
+check "#117 AC6: GIT_ASKPASS is /usr/bin/false" "$(yes_if grep -qx 'GIT_ASKPASS=/usr/bin/false' "$mock/claude.env.$(cat "$mock/claude.calls")")"
+
+# #117 AC7: a process outside the lane with the session's arguments doesn't block reply
+mock_reset
+sid="$(env_get 101-alpha LANE_SESSION_ID)"
+(cd /tmp && exec bash -c 'sleep 30; :' claude --resume "$sid") & opid=$!
+out="$(lane reply 101 "work")"; rc=$?
+wait_bg 101-alpha
+check "#117 AC7: a matching process outside the lane doesn't block reply" "$(yes_if bash -c '[[ $1 -eq 0 ]] && grep -qi resumed <<< "$2"' _ "$rc" "$out")"
+kill "$opid" 2>/dev/null
+# A claude resumed by hand in the worktree after a clean exit: no runner group, cwd in the lane.
+mock_reset
+(cd "$(wt 101-alpha)" && exec bash -c 'sleep 30; :' claude --resume "$sid") & hpid=$!
+calls_before="$(cat "$mock/claude.calls")"
+out="$(lane reply 101 "work")"; rc=$?
+check "#117 AC7: a claude resumed by hand in the lane blocks reply, naming it" \
+  "$(yes_if bash -c '[[ $1 -ne 0 ]] && grep -qw -- "$3" <<< "$2"' _ "$rc" "$out" "$hpid")"
+check "#117 AC7: no second --resume starts beside a hand-resumed claude" "$(yes_if [ "$(cat "$mock/claude.calls")" -eq "$calls_before" ])"
+kill "$hpid" 2>/dev/null
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

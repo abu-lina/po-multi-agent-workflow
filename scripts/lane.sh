@@ -218,9 +218,27 @@ _lane_orphan_group() {
   pid="$(cat "$(_lane_pidfile "$dir")" 2>/dev/null)"
   [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) || return 1
   ! kill -0 "$pid" 2>/dev/null && pgrep -g "$pid" > /dev/null || return 1
-  lsof -a -g "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' |
-    awk -v d="$dir" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }' || return 1
+  _lane_cwd_in "$dir" -g "$pid" || return 1
   printf '%s\n' "$pid"
+}
+
+# True when some process lsof selects (-g <pgid> or -p <pid>) has its cwd in the lane.
+_lane_cwd_in() {
+  lsof -a "$2" "$3" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' |
+    awk -v d="$1" '$0 == d || index($0, d "/") == 1 { ok = 1 } END { exit !ok }'
+}
+
+# PIDs of a claude on this session the lane owns: in the dead runner's group or with its cwd in
+# the lane (resumed by hand there). Only claude has the flag before the id: the runner and its
+# watchdog (which outlives a killed runner) carry the bare id. LC_ALL=C: pgrep fails on non-UTF-8.
+_lane_session_claude() {
+  local dir="$1" sid="$2" pgid p
+  pgid="$(_lane_orphan_group "$dir")"
+  for p in $(LC_ALL=C pgrep -f -- "(--session-id|--resume)[ =]$sid"); do
+    if [[ -n "$pgid" && "$(ps -o pgid= -p "$p" | tr -d ' ')" == "$pgid" ]] || _lane_cwd_in "$dir" -p "$p"; then
+      printf '%s\n' "$p"
+    fi
+  done
 }
 
 # The runner or orphan group leader, its descendants and its group.
@@ -264,6 +282,9 @@ _lane_bg_state() {
 # Detached runner: claude -p, then report an exit without a signal or with a denied tool.
 _lane_bg_launch() {
   local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid pidfile log="$2/.lane.log"
+  # The length check first: a longer number overflows bash arithmetic.
+  [[ "${LANE_TIMEOUT:-7200}" =~ ^[1-9][0-9]{0,5}$ ]] && (( ${LANE_TIMEOUT:-7200} <= 604800 )) ||
+    { printf 'lane #%s: LANE_TIMEOUT must be whole seconds from 1 to 604800 (7 days), got %q\n' "$issue" "$LANE_TIMEOUT" >&2; return 1; }
   # The agent can plant a FIFO (the runner's >> would block) or a symlink (it would append through it).
   if [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]]; then
     printf 'lane #%s: %s is not a regular file; remove it and retry\n' "$issue" "$log" >&2
@@ -302,6 +323,7 @@ _lane_bg_exit() {
 
 _lane_bg_run() {
   local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" log start=0 denied msg pidfile i=0
+  local timeout="${LANE_TIMEOUT:-7200}" started cpid wpid
   pidfile="$(_lane_pidfile "$dir")" || return 1
   # Wait for _lane_bg_launch to record this PID, so a fast exit can't leave a stale pidfile.
   until [[ "$(cat "$pidfile" 2>/dev/null)" == "$$" ]]; do
@@ -322,20 +344,41 @@ _lane_bg_run() {
   [[ "$mode" == resume ]] && id_flag=(--resume "$sid")
   # Explicit: a user-level defaultMode of bypassPermissions would skip the project allowlist.
   # LANE_RUNNER: the Stop hook leaves a turn without a signal to this runner's single message.
-  LANE_RUNNER=1 claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" >> "$log" 2>&1
+  # No terminal prompt may hang a headless run: git fails instead of asking, stdin is empty.
+  # An ssh command the user set wins: GIT_SSH_COMMAND overrides GIT_SSH and core.sshCommand.
+  local ssh=()
+  [[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ]] && [[ -z "$(git config core.sshCommand)" ]] &&
+    ssh=(GIT_SSH_COMMAND="ssh -o BatchMode=yes")
+  started=$SECONDS
+  env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
+    claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" < /dev/null >> "$log" 2>&1 &
+  cpid=$!
+  # Watchdog: after LANE_TIMEOUT, TERM claude and its children, then KILL what is left (a process
+  # stopped on a tty read ignores TERM). _lane_bg_exit reaps its leftover sleep with the group.
+  # The PPID check: after a kill -9 of the runner, $cpid may name a reused PID.
+  # shellcheck disable=SC2086 # one PID per word
+  ( sleep "$timeout" && [[ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" == "$$" ]] || exit
+    kids="$(_lane_tree "$cpid")"; kill -TERM "$cpid" $kids; sleep 2; kill -KILL "$cpid" $kids ) > /dev/null 2>&1 &
+  wpid=$!
+  wait "$cpid"
+  kill "$wpid" 2>/dev/null
   # A delivered signal ends the run, whatever the exit code.
   [[ -f .lane-signal-sent ]] && return 0
-  # The hook kept the lane's own signal because delivery failed: retry it rather than replace it.
-  if [[ -f .lane-signal ]]; then
+  # shortcut: whole-second clock, so a natural exit in the last second also reads as a timeout.
+  if (( SECONDS - started >= timeout )); then
+    msg="blocked: lane timed out (see .lane.log)"
+  elif [[ -f .lane-signal ]]; then
+    # The hook kept the lane's own signal because delivery failed: retry it rather than replace it.
     bash "$(dirname "${BASH_SOURCE[0]}")/hooks/lane-signal-notify.sh" < /dev/null
     return
+  else
+    # Only this run's result lines; tool output inside them is JSON-escaped, so an agent can't fake one.
+    denied="$(tail -n +"$((start + 1))" "$log" |
+      jq -R 'fromjson? | select(.type == "result") | (.permission_denials // []) | length' 2>/dev/null |
+      awk '{ s += $1 } END { print s + 0 }')"
+    msg="blocked: lane process exited (see .lane.log)"
+    (( denied > 0 )) && msg="blocked: tool denied, see .lane.log"
   fi
-  # Only this run's result lines; tool output inside them is JSON-escaped, so an agent can't fake one.
-  denied="$(tail -n +"$((start + 1))" "$log" |
-    jq -R 'fromjson? | select(.type == "result") | (.permission_denials // []) | length' 2>/dev/null |
-    awk '{ s += $1 } END { print s + 0 }')"
-  msg="blocked: lane process exited (see .lane.log)"
-  (( denied > 0 )) && msg="blocked: tool denied, see .lane.log"
   # rm, then noclobber, so a planted symlink is never written through. The Stop hook delivers it.
   rm -f .lane-signal
   (set -C; printf '%s\n' "$msg" > .lane-signal) 2>/dev/null || return 1
@@ -602,6 +645,12 @@ lane_reply() {
   fi
   sid="$(_lane_env "$dir" LANE_SESSION_ID)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { printf 'lane #%s has no valid LANE_SESSION_ID in .env.lane\n' "$issue" >&2; return 1; }
+  # A runner killed with -9 can leave claude running on this session; a second --resume would fork it.
+  pid="$(_lane_session_claude "$dir" "$sid" | tr '\n' ' ')"
+  if [[ -n "$pid" ]]; then
+    printf 'lane #%s: an orphaned or hand-resumed claude still runs session %s (pid %s); stop it (kill %s) and retry\n' "$issue" "$sid" "${pid% }" "${pid% }" >&2
+    return 1
+  fi
   rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-undelivered"
   _lane_set_coords "$dir" || { printf 'could not update Rex coordinates in %s/.env.lane\n' "$dir" >&2; return 1; }
   model="$(_lane_env "$dir" LANE_MODEL)"
