@@ -67,19 +67,23 @@ for c in 'gh pr merge' 'gh pr merge 12 --squash' 'git push --force' \
   check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
 
-# #135 AC1: verify with output redirected to a file is allowed
+# #135 AC1: verify with output redirected to a file is allowed; other trailing text isn't.
+# shortcut: a glob can't keep the redirect target inside the worktree; Claude Code's own
+# working-directory check does that. Not testable here.
 check "#135 AC1: verify may redirect to a file" "$(yes_if allowed 'bash scripts/verify > .verify135.log 2>&1')"
+check "#135 AC1: verify takes no other arguments" "$(yes_if not allowed 'bash scripts/verify --anything')"
 
-# #135 AC2: a lane may edit its own PR body or title; merge, close, base change and gh api writes may not
-for c in 'gh pr edit 134 --body-file /tmp/body.md' 'gh pr edit 134 --title "fix(infra): x"'; do
+# #135 AC2: a lane edits its own PR title or body only through scripts/lane pr-edit
+# (scripts/test-lane-pr-edit.sh tests the wrapper itself); bare gh pr edit and gh api writes aren't allowed.
+for c in 'scripts/lane pr-edit --title "fix(infra): x"' 'scripts/lane pr-edit --body-file .pr-body.md'; do
   check "#135 AC2: may run: $c" "$(yes_if allowed "$c")"
 done
 for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
   'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main'; do
   check "#135 AC2: stays denied: $c" "$(yes_if denied "$c")"
+  check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
-for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
-  'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main' \
+for c in 'gh pr edit 134 --title x' 'gh pr edit 134 --body-file b.md' 'gh pr edit 134 --body-file b.md "--base" main' \
   'gh api -X PATCH repos/o/r/pulls/134 -F body=@b.md' \
   'gh api -X POST repos/o/r/pulls' 'gh api -X DELETE repos/o/r/git/refs/heads/x'; do
   check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"
