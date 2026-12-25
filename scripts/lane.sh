@@ -915,6 +915,8 @@ lane_status() {
         if [[ "$worktree" == */.worktrees/* ]]; then
           # Written by scripts/hooks/lane-signal-notify.sh when the foreman pane wasn't reached.
           signal="-"
+          # LEGACY: started by a lane.sh older than #118, so the hook still uses .env.lane coords.
+          [[ -e "$(_lane_coordsfile "$worktree")" ]] || signal="LEGACY"
           [[ -f "$worktree/.lane-signal-undelivered" ]] && signal="UNDELIVERED"
           mode=pane
           [[ "$(_lane_env "$worktree" LANE_MODE)" == background ]] && mode="background:$(_lane_bg_state "$worktree")"

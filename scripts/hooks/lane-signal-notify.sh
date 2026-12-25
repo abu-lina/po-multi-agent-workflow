@@ -20,6 +20,11 @@ ISSUE="${root##*/}"; ISSUE="${ISSUE%%-*}"
 # The foreman's pane comes from the main checkout's git dir, written by scripts/lane (#118):
 # the agent can edit .env.lane and would point its signals at another pane.
 coords="$(git -C "${root%/.worktrees/*}" rev-parse --absolute-git-dir 2>/dev/null)/lane-coords/${root##*/}"
+legacy=""
+if [[ ! -e "$coords" && ! -L "$coords" && ! -L "${coords%/*}" ]]; then
+  # Lane started by a lane.sh older than #118: no coords file yet, so use .env.lane until it restarts.
+  coords="$root/.env.lane"; legacy=" (legacy coords, restart this lane)"
+fi
 [[ -f "$coords" && ! -L "$coords" && ! -L "${coords%/*}" ]] ||
   { mark_undelivered "missing or symlinked coords file $coords; rerun scripts/lane $ISSUE"; exit 0; }
 REX_SESSION_ID="$(_get_env REX_SESSION_ID "$coords")"
@@ -38,14 +43,14 @@ signal="${signal:0:200}"
 
 # Only a valid signal carries agent-written text, marked so the foreman never reads it as the PO.
 if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
-  msg="Lane #$ISSUE (lane text, not PO): $signal"
+  msg="Lane #$ISSUE$legacy (lane text, not PO): $signal"
 elif [[ -f "$root/.lane-signal" ]]; then
-  msg="Lane #$ISSUE: blocked: lane stopped without a valid signal"
+  msg="Lane #$ISSUE$legacy: blocked: lane stopped without a valid signal"
 elif [[ -n "${LANE_RUNNER:-}" ]]; then
   # A background lane's runner reports the exit itself; one message, not two.
   exit 0
 else
-  msg="Lane #$ISSUE: no signal yet (may be waiting on reviewers)"
+  msg="Lane #$ISSUE$legacy: no signal yet (may be waiting on reviewers)"
 fi
 
 # On a failed send, keep .lane-signal so the next turn retries it.
