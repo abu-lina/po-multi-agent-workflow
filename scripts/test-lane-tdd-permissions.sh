@@ -13,7 +13,8 @@ command -v jq >/dev/null || { echo "FAIL: jq missing"; exit 1; }
 # A bare tool rule ("Edit") in the given list.
 tool_in() { jq -e --arg l "$1" --arg t "$2" '.permissions[$l] | index($t)' "$S" > /dev/null; }
 # shortcut: Bash(...) entries are matched as shell globs where * is any text, and a compound
-# command is split on ; && || | like Claude Code does. Upgrade if a rule needs more than that.
+# command is split on ; && || | like Claude Code does. Claude Code's matcher may differ on edge
+# cases; upgrade if a rule needs more than prefix and * wildcards.
 bash_in() { # $1 = allow|deny, $2 = one simple command
   local p
   while IFS= read -r p; do
