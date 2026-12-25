@@ -142,6 +142,10 @@ echo "edit" >> "$c/docs/agents/lane.md"
 out="$(run_hook "$c")"
 check "AC7 dirty (#119 AC2): hook prints exactly 'workflow v1.0.0 is behind v1.1.0; sync skipped: dirty checkout'" \
   "$([[ "$out" == "workflow v1.0.0 is behind v1.1.0; sync skipped: dirty checkout" ]] && echo 1 || echo 0)"
+echo "not-a-synced-file" > "$c/.workflow-ignore"
+check "#119 AC2 an invalid .workflow-ignore does not silence the behind line" \
+  "$(grep -qF 'workflow v1.0.0 is behind v1.1.0' <<<"$(run_hook "$c")" && echo 1 || echo 0)"
+rm "$c/.workflow-ignore"
 check "AC7 dirty: hook changes no file" "$([[ "$(changes "$c")" == " M docs/agents/lane.md" ]] && echo 1 || echo 0)"
 
 # --- AC8: docs/agents covers the release flow ---

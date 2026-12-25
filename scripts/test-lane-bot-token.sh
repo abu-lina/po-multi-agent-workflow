@@ -125,6 +125,8 @@ check "AC1: security prompts for the value itself (bare -w, token never an argum
   "$(yes_if grep -qE '^add-generic-password .*-w$' "$mock/security.log")"
 check "#119 AC5: the scripts/lane token prompt asks for a classic token with only the repo scope" \
   "$(yes_if grep -qiE 'classic token.*only the .?repo.? scope' <<< "$out")"
+check "#119 AC5: the scripts/lane token prompt says a fine-grained token works once the repos move to an organization" \
+  "$(yes_if grep -qiE 'fine-grained.*organi[sz]ation' <<< "$out")"
 check "AC1: no security argument and no output holds the token" "$(yes_if no_token_in "$mock/security.log" <(printf '%s' "$out"))"
 out="$(lane token --check)"; rc=$?
 check "AC1: --check exits 0 and names the bot login" "$({ [ "$rc" -eq 0 ] && [[ "$out" == *noah-yaneel* ]]; } > /dev/null 2>&1 && echo 1 || echo 0)"
