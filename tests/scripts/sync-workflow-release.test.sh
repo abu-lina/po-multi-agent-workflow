@@ -140,8 +140,8 @@ check "AC7 pinned to main: hook prints nothing" "$([[ -z "$(run_hook "$c2")" ]] 
 git -C "$c" reset -q --hard HEAD~1   # back to v1.0.0
 echo "edit" >> "$c/docs/agents/lane.md"
 out="$(run_hook "$c")"
-check "AC7 dirty: hook prints exactly 'workflow sync skipped: dirty checkout'" \
-  "$([[ "$out" == "workflow sync skipped: dirty checkout" ]] && echo 1 || echo 0)"
+check "AC7 dirty (#119 AC2): hook prints exactly 'workflow v1.0.0 is behind v1.1.0; sync skipped: dirty checkout'" \
+  "$([[ "$out" == "workflow v1.0.0 is behind v1.1.0; sync skipped: dirty checkout" ]] && echo 1 || echo 0)"
 check "AC7 dirty: hook changes no file" "$([[ "$(changes "$c")" == " M docs/agents/lane.md" ]] && echo 1 || echo 0)"
 
 # --- AC8: docs/agents covers the release flow ---
