@@ -14,6 +14,8 @@
 # Keep one command per line so a single failure is easy to reproduce.
 
 set -euo pipefail
+# A background lane's runner exports this; tests must not see it (#73).
+unset LANE_RUNNER
 
 bash scripts/lint-shell.sh
 
