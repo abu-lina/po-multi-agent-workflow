@@ -220,6 +220,24 @@ lane_token() {
   esac
 }
 
+# scripts/lane pr-edit: a lane edits only its own PR's title or body. The number comes from the current
+# branch, the body file must resolve (symlinks too) inside the worktree, and no other gh flag passes
+# through. The --flag=value form keeps a value like "--base" a value.
+lane_pr_edit() {
+  local flag="${1:-}" val="${2:-}" top n
+  [[ $# == 2 && ( "$flag" == --title || "$flag" == --body-file ) && -n "$val" ]] ||
+    { printf 'usage: scripts/lane pr-edit --title <title> | --body-file <file>\n' >&2; return 2; }
+  if [[ "$flag" == --body-file ]]; then
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" && top="$(realpath "$top")" ||
+      { printf 'pr-edit: not inside a git worktree\n' >&2; return 1; }
+    [[ -f "$val" ]] && val="$(realpath "$val")" || { printf 'pr-edit: no such file: %s\n' "$val" >&2; return 1; }
+    [[ "$val" == "$top"/* ]] || { printf 'pr-edit: body file must be inside the worktree (%s)\n' "$top" >&2; return 1; }
+  fi
+  n="$(gh pr view --json number --jq .number 2>/dev/null)"
+  [[ "$n" =~ ^[0-9]+$ ]] || { printf 'pr-edit: no PR for the current branch\n' >&2; return 1; }
+  gh pr edit "$n" "$flag=$val"
+}
+
 # Model names such as opus, claude-sonnet-4-5 or opus[1m]; never a leading -, which claude would read as a flag.
 _LANE_MODEL_RE='^[A-Za-z0-9][][A-Za-z0-9._-]*$'
 
