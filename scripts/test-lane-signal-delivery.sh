@@ -47,7 +47,11 @@ new_lane() {
   git -C "$repo" commit -q --allow-empty -m "$SUBJECT"
   git -C "$repo" worktree add -q "$repo/.worktrees/88-slug" -b fix/88-slug
   lane="$repo/.worktrees/88-slug"
-  printf 'ISSUE=88\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$lane/.env.lane"
+  printf 'ISSUE=88\n' > "$lane/.env.lane"
+  # The hook reads the foreman's coords from the main checkout's git dir (#118).
+  coords="$repo/.git/lane-coords/88-slug"
+  mkdir -p "${coords%/*}"
+  printf 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$coords"
   : > "$REX_LOG"
   rm -f "$REX_LOG.keys"
 }
@@ -64,8 +68,8 @@ echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 stop
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 stop
-check "AC1: first-turn blocked: signal reaches the foreman pane" "$(yes_if [ "$(count 'Lane #88: blocked: need a secret')" -eq 1 ])"
-check "AC1: handoff: signal reaches the foreman pane on each later turn" "$(yes_if [ "$(count 'Lane #88: handoff: PR #9 ready for review')" -eq 2 ])"
+check "AC1: first-turn blocked: signal reaches the foreman pane" "$(yes_if [ "$(count 'Lane #88 (lane text, not PO): blocked: need a secret')" -eq 1 ])"
+check "AC1: handoff: signal reaches the foreman pane on each later turn" "$(yes_if [ "$(count 'Lane #88 (lane text, not PO): handoff: PR #9 ready for review')" -eq 2 ])"
 
 # AC2: a turn with no signal sends "no signal yet", on every such turn, including after a handoff
 new_lane ac2
@@ -95,18 +99,18 @@ check "AC4: failed rex send keeps .lane-signal in place" "$(yes_if [ -f "$lane/.
 check "AC4: failed rex send does not create .lane-signal-sent" "$(yes_if [ ! -f "$lane/.lane-signal-sent" ])"
 check "AC4: failed rex send shows UNDELIVERED in lane status" "$(yes_if undelivered)"
 stop
-check "AC4: next successful turn delivers the kept signal" "$(yes_if [ "$(count 'Lane #88: handoff: PR #9 ready for review')" -eq 1 ])"
+check "AC4: next successful turn delivers the kept signal" "$(yes_if [ "$(count 'Lane #88 (lane text, not PO): handoff: PR #9 ready for review')" -eq 1 ])"
 check "AC4: next successful turn clears UNDELIVERED" "$(yes_if not undelivered)"
 
-# AC5: .env.lane missing FOREMAN_BLOCK or REX_SESSION_ID -> UNDELIVERED in lane status
+# AC5 (#118: coords file, was .env.lane): missing FOREMAN_BLOCK or REX_SESSION_ID -> UNDELIVERED in lane status
 new_lane ac5a
-printf 'ISSUE=88\nREX_SESSION_ID=ses1\n' > "$lane/.env.lane"
+printf 'REX_SESSION_ID=ses1\n' > "$coords"
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 stop
 check "AC5: missing FOREMAN_BLOCK shows UNDELIVERED in lane status" "$(yes_if undelivered)"
 check "AC5: missing FOREMAN_BLOCK keeps .lane-signal in place" "$(yes_if [ -f "$lane/.lane-signal" ])"
 new_lane ac5b
-printf 'ISSUE=88\nFOREMAN_BLOCK=blk1\n' > "$lane/.env.lane"
+printf 'FOREMAN_BLOCK=blk1\n' > "$coords"
 stop
 check "AC5: missing REX_SESSION_ID shows UNDELIVERED in lane status" "$(yes_if undelivered)"
 
@@ -144,7 +148,7 @@ new_lane ac8a
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"
 REX_KEY_FAIL=1 stop
 check "AC8: Enter that fails once is retried" "$(yes_if [ "$(grep -c '^send-key' "$REX_LOG")" -eq 2 ])"
-check "AC8: Enter retry does not retype the message" "$(yes_if [ "$(count 'Lane #88: handoff: PR #9 ready for review')" -eq 1 ])"
+check "AC8: Enter retry does not retype the message" "$(yes_if [ "$(count 'Lane #88 (lane text, not PO): handoff: PR #9 ready for review')" -eq 1 ])"
 check "AC8: Enter that works on retry leaves the lane delivered" "$(yes_if not undelivered)"
 new_lane ac8b
 echo "handoff: PR #9 ready for review" > "$lane/.lane-signal"

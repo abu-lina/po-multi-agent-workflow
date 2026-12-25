@@ -15,12 +15,17 @@ mark_undelivered() { { rm -f "$root/.lane-signal-undelivered"; (set -C; printf '
 
 _get_env() { grep -m1 "^${1}=" "$2" 2>/dev/null | cut -d= -f2-; }
 ISSUE="$(_get_env ISSUE "$root/.env.lane")"
-REX_SESSION_ID="$(_get_env REX_SESSION_ID "$root/.env.lane")"
-FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$root/.env.lane")"
-
 [[ "$ISSUE" =~ ^[0-9]+$ ]] || { mark_undelivered "invalid ISSUE in .env.lane"; exit 0; }
-[[ "$REX_SESSION_ID" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid REX_SESSION_ID in .env.lane"; exit 0; }
-[[ "$FOREMAN_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid FOREMAN_BLOCK in .env.lane"; exit 0; }
+# The foreman's pane comes from the main checkout's git dir, written by scripts/lane (#118):
+# the agent can edit .env.lane and would point its signals at another pane.
+coords="$(git -C "${root%/.worktrees/*}" rev-parse --absolute-git-dir 2>/dev/null)/lane-coords/${root##*/}"
+[[ -f "$coords" && ! -L "$coords" && ! -L "${coords%/*}" ]] ||
+  { mark_undelivered "missing or symlinked coords file $coords; rerun scripts/lane $ISSUE"; exit 0; }
+REX_SESSION_ID="$(_get_env REX_SESSION_ID "$coords")"
+FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$coords")"
+
+[[ "$REX_SESSION_ID" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid REX_SESSION_ID in $coords"; exit 0; }
+[[ "$FOREMAN_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid FOREMAN_BLOCK in $coords"; exit 0; }
 
 SIGNAL_VOCAB_RE='^(handoff|blocked): '
 
@@ -29,9 +34,9 @@ signal=""
 # Cap what an agent can type into the foreman pane.
 signal="${signal:0:200}"
 
-# Only a valid signal carries agent-written text; branch and commit subject never reach the pane.
+# Only a valid signal carries agent-written text, marked so the foreman never reads it as the PO.
 if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
-  msg="Lane #$ISSUE: $signal"
+  msg="Lane #$ISSUE (lane text, not PO): $signal"
 elif [[ -f "$root/.lane-signal" ]]; then
   msg="Lane #$ISSUE: blocked: lane stopped without a valid signal"
 elif [[ -n "${LANE_RUNNER:-}" ]]; then

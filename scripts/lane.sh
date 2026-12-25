@@ -230,10 +230,22 @@ _lane_check_rex() {
   [[ "$REX_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_BLOCK contains invalid characters\n' >&2; return 1; }
 }
 
-# Point the lane's Stop hook at the current foreman pane.
+# Point the lane's Stop hook at the current foreman pane. The hook reads the copy in the main
+# checkout's git dir (#118); the one in the agent-writable .env.lane is only for display.
+# rm, then noclobber, so a planted symlink is never written through.
 _lane_set_coords() {
+  local f
+  f="$(_lane_coordsfile "$1")" || return 1
   sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" &&
-    printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$1/.env.lane"
+    printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$1/.env.lane" &&
+    [[ ! -L "${f%/*}" ]] && (umask 077; mkdir -p "${f%/*}") && chmod 700 "${f%/*}" && rm -f "$f" &&
+    (umask 077; set -C; printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" > "$f")
+}
+
+_lane_coordsfile() {
+  local git_dir
+  git_dir="$(git -C "${1%/.worktrees/*}" rev-parse --absolute-git-dir)" || return 1
+  printf '%s/lane-coords/%s\n' "$git_dir" "${1##*/}"
 }
 
 _lane_env() {
@@ -633,7 +645,7 @@ lane() {
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
       sed -i '' '/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane"
-      _lane_set_coords "$dir"
+      _lane_set_coords "$dir" || { printf 'could not update Rex coordinates for %s\n' "$dir" >&2; return 1; }
       # Sync Claude Code hooks from main checkout so the worktree runs the latest version.
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null
     fi
@@ -769,9 +781,8 @@ _lane_add_worktree() {
 PORT=$port
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:$port
 ISSUE=$issue
-REX_SESSION_ID=${REX_SESSION}
-FOREMAN_BLOCK=${REX_BLOCK}
 EOF
+  _lane_set_coords "$dir" || { echo "could not write the Rex coordinates for $dir" >&2; return 1; }
 
   if [[ -d "$root/node_modules" ]]; then
     cp -c -R "$root/node_modules" "$dir/node_modules" 2>/dev/null ||
@@ -849,7 +860,7 @@ lane_done() {
     echo "could not remove git worktree $dir" >&2
     cleanup_failed=1
   fi
-  rm -f "$(_lane_pidfile "$dir")"
+  rm -f "$(_lane_pidfile "$dir")" "$(_lane_coordsfile "$dir")"
   if ! git worktree prune; then
     echo "could not prune git worktrees" >&2
     cleanup_failed=1
