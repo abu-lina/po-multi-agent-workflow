@@ -147,6 +147,8 @@ check "AC1: claude runs without --dangerously-skip-permissions" "$(yes_if not gr
 # A user-level defaultMode of bypassPermissions would otherwise skip the project allowlist.
 check "AC1: claude runs with --permission-mode default" "$(yes_if grep -qxF -- default <<< "$(last_argv | grep -xA1 -- --permission-mode)")"
 check "AC1: scripts/lane status shows mode background" "$(yes_if grep -q $'\tbackground' <<< "$(row 101-alpha)")"
+check "#118 AC3: start writes the foreman coords outside the worktree, mode 600" \
+  "$(yes_if bash -c 'grep -qx REX_SESSION_ID=ses1 "$1" && grep -qx FOREMAN_BLOCK=blk1 "$1" && [[ $(stat -f %Lp "$1") == 600 ]]' _ "$repo/.git/lane-coords/101-alpha")"
 
 # AC2: without the flag, the pane behaviour is unchanged
 mock_reset
