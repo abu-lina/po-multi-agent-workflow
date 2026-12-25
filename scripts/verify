@@ -29,6 +29,7 @@ bash scripts/test-lane-signal-delivery.sh
 bash scripts/test-lane-claude-only.sh
 bash scripts/test-lane-background.sh
 bash scripts/test-lane-status-main.sh
+bash scripts/test-lane-bot-token.sh
 bash scripts/test-advisor-headless.sh
 bash scripts/test-advisor-review.sh
 bash scripts/test-advisor-refusals.sh

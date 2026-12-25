@@ -31,6 +31,23 @@ The foreman handles every mechanical step, from idea detection through the PR, w
    - `.claude/hooks/no-session-rename.sh` blocks the rename call, even when the phrase is only text in a commit message or comment; reword it there.
    - `scripts/lane done` and a lane restart never rename or close the session; they close only the lane's pane.
 
+### Lane bot account
+
+Lanes run `gh` and `git push` as a bot with the Write role, so a hijacked lane can't use the owner's Admin rights to bypass rulesets or merge (#121). You and the owner's own shell keep the owner login. The bot is `noah-yaneel`. Owner setup, once:
+
+1. Create a free GitHub account for the bot (done: `noah-yaneel`).
+2. Turn on 2FA for it.
+3. Invite it with the **Write** role to each repo that runs lanes, and accept the invite as the bot. Never Admin or Maintain.
+4. As the bot, create one fine-grained token for just those repos, with Contents, Pull requests and Issues set to read and write.
+5. Run `scripts/lane token` in the owner's terminal (in your pane the owner types `! scripts/lane token`). `security` asks for the token twice without echo and stores it in the login keychain item `po-lane-bot`. To rotate, run it again with a new token.
+6. Check: `scripts/lane token --check` prints `set, login noah-yaneel` and never the token.
+
+- `scripts/lane start` reads the token from the keychain in the process that becomes `claude` (pane or background), exports `GH_TOKEN` there only, and points git's `https://github.com` credential helper at `gh auth git-credential` for that process only. The token never goes into `.env.lane`, `.lane.log`, the worktree, a command line or your shell.
+- Push goes out as the bot only when `origin` is an `https://github.com/...` URL; an ssh remote still uses the owner's key.
+- No token: `lane start` warns ("lane runs with the owner's login; run scripts/lane token") and the lane runs as before. Set `LANE_REQUIRE_BOT=1` in your shell to refuse instead.
+- Lane PRs are opened by the bot; commits keep the owner's name. The owner reviews and approves them.
+- Defense in depth, not a sandbox: the lane runs as the same macOS user, and the owner's `gh` login stays in the keyring. The bot stops accidental admin use; a hostile lane can still reach the owner's login (`env -u GH_TOKEN gh ...`, `gh auth token`, `git -c credential.helper=osxkeychain push`).
+
 ## Stage 0 — Idea detection
 
 **Trigger:** PO describes something in chat in the main checkout.

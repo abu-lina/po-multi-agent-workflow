@@ -76,6 +76,8 @@ git push -u origin "$(git branch --show-current)"
 gh pr create --draft --title "<type>: <summary>" --body "Closes #<issue>."
 ```
 
+Your `gh` and `git push` run as the lane bot (`noah-yaneel`, Write role) when the owner has stored its token with `scripts/lane token` (owner setup: `docs/agents/foreman.md`, Lane bot account); `gh api user` shows which login you have. Never try to reach the owner's login instead.
+
 Push only your own branch. Never merge, never push to `main`. Rebase (`git rebase origin/main`, then `git push --force-with-lease`) only when the foreman asks (after a conflict it briefs you; resolve, rerun `scripts/verify`, push, hand off again); never `--force`, never `git pull --rebase`.
 
 ## 6. Self-review
