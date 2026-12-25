@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for #131: a background lane (claude -p --permission-mode default, project allowlist only)
+# Tests for #131 and #135: a background lane (claude -p --permission-mode default, project allowlist only)
 # can run one full TDD cycle, and still can't merge, force-push or push to main.
 # Run directly: bash scripts/test-lane-tdd-permissions.sh
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,7 +75,12 @@ for c in 'gh pr edit 134 --body-file /tmp/body.md' 'gh pr edit 134 --title "fix(
   check "#135 AC2: may run: $c" "$(yes_if allowed "$c")"
 done
 for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
-  'gh pr edit 134 --title x --base main' 'gh api -X PATCH repos/o/r/pulls/134 -F body=@b.md' \
+  'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main'; do
+  check "#135 AC2: stays denied: $c" "$(yes_if denied "$c")"
+done
+for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
+  'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main' \
+  'gh api -X PATCH repos/o/r/pulls/134 -F body=@b.md' \
   'gh api -X POST repos/o/r/pulls' 'gh api -X DELETE repos/o/r/git/refs/heads/x'; do
   check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
