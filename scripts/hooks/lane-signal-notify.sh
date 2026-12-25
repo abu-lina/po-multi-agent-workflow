@@ -14,8 +14,9 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 mark_undelivered() { { rm -f "$root/.lane-signal-undelivered"; (set -C; printf '%s\n' "$1" > "$root/.lane-signal-undelivered"); } 2>/dev/null; }
 
 _get_env() { grep -m1 "^${1}=" "$2" 2>/dev/null | cut -d= -f2-; }
-ISSUE="$(_get_env ISSUE "$root/.env.lane")"
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || { mark_undelivered "invalid ISSUE in .env.lane"; exit 0; }
+# From the worktree name, not .env.lane, so a lane can't report as another lane (#118).
+ISSUE="${root##*/}"; ISSUE="${ISSUE%%-*}"
+[[ "$ISSUE" =~ ^[0-9]+$ ]] || { mark_undelivered "worktree name ${root##*/} has no issue number"; exit 0; }
 # The foreman's pane comes from the main checkout's git dir, written by scripts/lane (#118):
 # the agent can edit .env.lane and would point its signals at another pane.
 coords="$(git -C "${root%/.worktrees/*}" rev-parse --absolute-git-dir 2>/dev/null)/lane-coords/${root##*/}"
@@ -30,7 +31,8 @@ FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$coords")"
 SIGNAL_VOCAB_RE='^(handoff|blocked): '
 
 signal=""
-[[ -f "$root/.lane-signal" ]] && signal="$(tr -dc '[:print:]' < "$root/.lane-signal")"
+# Squeeze spaces: padding could wrap a fake unmarked "Lane #N:" onto its own pane line.
+[[ -f "$root/.lane-signal" ]] && signal="$(tr -dc '[:print:]' < "$root/.lane-signal" | tr -s ' ')"
 # Cap what an agent can type into the foreman pane.
 signal="${signal:0:200}"
 
