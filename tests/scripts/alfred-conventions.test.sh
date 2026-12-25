@@ -49,9 +49,17 @@ chmod +x "$tmpbin/git"
 trap 'rm -rf "$tmpbin"' EXIT
 export PATH="$tmpbin:$PATH"
 
+# .env.lane plus the foreman coords the hook reads from the main checkout's git dir (#118).
+lane_env() {
+  printf 'ISSUE=42\n' > "$1/.worktrees/42-slug/.env.lane"
+  "$REAL_GIT" init -q "$1"; mkdir -p "$1/.git/lane-coords"
+  printf '%b' "$2" > "$1/.git/lane-coords/42-slug"
+}
+
+
 # Test: handoff signal appends Final Summary section to .lane-notes.md
 d1="$(mktemp -d)"; mkdir -p "$d1/.worktrees/42-slug"
-printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d1/.worktrees/42-slug/.env.lane"
+lane_env "$d1" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
 printf 'handoff: PR #99 ready for review' > "$d1/.worktrees/42-slug/.lane-signal"
 printf '# Lane Notes\n\nSome existing content\n' > "$d1/.worktrees/42-slug/.lane-notes.md"
 rm -f "$rex_log"
@@ -64,7 +72,7 @@ rm -rf "$d1"
 
 # Test: handoff creates .lane-notes.md if it doesn't exist
 d2="$(mktemp -d)"; mkdir -p "$d2/.worktrees/42-slug"
-printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d2/.worktrees/42-slug/.env.lane"
+lane_env "$d2" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
 printf 'handoff: PR #100 ready for review' > "$d2/.worktrees/42-slug/.lane-signal"
 rm -f "$rex_log"
 MOCK_TOPLEVEL="$d2/.worktrees/42-slug" bash "$HOOK" <<< ""
@@ -74,7 +82,7 @@ rm -rf "$d2"
 
 # Test: blocked signal does NOT append Final Summary
 d3="$(mktemp -d)"; mkdir -p "$d3/.worktrees/42-slug"
-printf 'ISSUE=42\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$d3/.worktrees/42-slug/.env.lane"
+lane_env "$d3" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
 printf 'blocked: waiting for schema' > "$d3/.worktrees/42-slug/.lane-signal"
 printf '# Lane Notes\n' > "$d3/.worktrees/42-slug/.lane-notes.md"
 rm -f "$rex_log"

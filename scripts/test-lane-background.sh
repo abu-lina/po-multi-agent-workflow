@@ -147,6 +147,8 @@ check "AC1: claude runs without --dangerously-skip-permissions" "$(yes_if not gr
 # A user-level defaultMode of bypassPermissions would otherwise skip the project allowlist.
 check "AC1: claude runs with --permission-mode default" "$(yes_if grep -qxF -- default <<< "$(last_argv | grep -xA1 -- --permission-mode)")"
 check "AC1: scripts/lane status shows mode background" "$(yes_if grep -q $'\tbackground' <<< "$(row 101-alpha)")"
+check "#118 AC3: start writes the foreman coords outside the worktree, mode 600" \
+  "$(yes_if bash -c 'grep -qx REX_SESSION_ID=ses1 "$1" && grep -qx FOREMAN_BLOCK=blk1 "$1" && [[ $(stat -f %Lp "$1") == 600 ]]' _ "$repo/.git/lane-coords/101-alpha")"
 
 # AC2: without the flag, the pane behaviour is unchanged
 mock_reset
@@ -189,7 +191,7 @@ echo "blocked: need the API key" > "$mock/signal"
 lane start 101 --background > /dev/null
 wait_bg 101-alpha
 sid="$(env_get 101-alpha LANE_SESSION_ID)"
-check "AC5: background blocked: reaches the foreman pane" "$(yes_if sent 'Lane #101: blocked: need the API key')"
+check "AC5: background blocked: reaches the foreman pane" "$(yes_if sent 'Lane #101 (lane text, not PO): blocked: need the API key')"
 rm -f "$mock/signal"
 out="$(lane reply 101 "use the staging key")"; rc=$?
 wait_bg 101-alpha
@@ -217,12 +219,12 @@ mock_reset
 echo 3 > "$mock/rc"
 lane start 101 --background > /dev/null   # also stops the sleeping runner from AC6
 wait_bg 101-alpha
-check "AC7: nonzero exit reports lane process exited" "$(yes_if sent 'Lane #101: blocked: lane process exited (see .lane.log)')"
+check "AC7: nonzero exit reports lane process exited" "$(yes_if sent 'Lane #101 (lane text, not PO): blocked: lane process exited (see .lane.log)')"
 check "AC9: restart killed the old runner" "$(yes_if not running "$pid")"
 mock_reset
 lane start 101 --background > /dev/null
 wait_bg 101-alpha
-check "AC7: zero exit without a signal reports lane process exited" "$(yes_if sent 'Lane #101: blocked: lane process exited (see .lane.log)')"
+check "AC7: zero exit without a signal reports lane process exited" "$(yes_if sent 'Lane #101 (lane text, not PO): blocked: lane process exited (see .lane.log)')"
 mock_reset
 echo "handoff: PR #5 ready for review" > "$mock/signal"
 lane start 101 --background > /dev/null
@@ -234,7 +236,7 @@ mock_reset
 touch "$mock/denied"
 lane start 101 --background > /dev/null
 wait_bg 101-alpha
-check "AC8: a denied tool reports blocked: tool denied" "$(yes_if sent 'Lane #101: blocked: tool denied, see .lane.log')"
+check "AC8: a denied tool reports blocked: tool denied" "$(yes_if sent 'Lane #101 (lane text, not PO): blocked: tool denied, see .lane.log')"
 
 # AC9: restarting a background lane kills the old PID, clears signals, updates Rex coords, no pane
 mock_reset
@@ -376,7 +378,9 @@ mock_reset
 echo "blocked: need input" > "$mock/signal"
 REX_SESSION=ses3 REX_BLOCK=blk3 lane reply 104 "refresh" > /dev/null
 wait_bg 104-delta
-check "AC16: the resumed lane's signal reaches the current foreman pane" "$(yes_if sent 'Lane #104: blocked: need input' ses3 blk3)"
+check "AC16: the resumed lane's signal reaches the current foreman pane" "$(yes_if sent 'Lane #104 (lane text, not PO): blocked: need input' ses3 blk3)"
+check "#118 AC3: reply writes the current coords to the file outside the worktree" \
+  "$(yes_if bash -c 'grep -qx REX_SESSION_ID=ses3 "$1" && grep -qx FOREMAN_BLOCK=blk3 "$1"' _ "$repo/.git/lane-coords/104-delta")"
 check "AC16: reply leaves one current REX_SESSION_ID and FOREMAN_BLOCK" \
   "$(yes_if bash -c '[[ $(grep -c "^REX_SESSION_ID=" "$1") -eq 1 && $(grep -c "^FOREMAN_BLOCK=" "$1") -eq 1 ]] && grep -qx REX_SESSION_ID=ses3 "$1" && grep -qx FOREMAN_BLOCK=blk3 "$1"' _ "$(wt 104-delta)/.env.lane")"
 
@@ -687,7 +691,7 @@ check "#117 AC2: claude runs with stdin from /dev/null" "$(yes_if grep -qx 'stdi
 check "#117 AC2: the test found claude and its child running" "$(yes_if bash -c '[[ -n "$1" && -n "$2" ]]' _ "$cpid" "$spid")"
 check "#117 AC2: claude is gone after the timeout" "$(yes_if gone "$cpid")"
 check "#117 AC2: claude's child is gone after the timeout" "$(yes_if gone "$spid")"
-check "#117 AC2: the foreman pane gets blocked: lane timed out" "$(yes_if sent 'Lane #101: blocked: lane timed out (see .lane.log)')"
+check "#117 AC2: the foreman pane gets blocked: lane timed out" "$(yes_if sent 'Lane #101 (lane text, not PO): blocked: lane timed out (see .lane.log)')"
 mock_reset
 calls_before="$(cat "$mock/claude.calls")"
 out="$(LANE_TIMEOUT=2h lane reply 101 "work")"; rc=$?
@@ -735,7 +739,7 @@ mock_reset
 echo 3 > "$mock/sleep"; echo 7 > "$mock/sleepfail"; echo 'handoff: survived' > "$mock/signal"
 LANE_TIMEOUT=7 lane reply 101 "work" > /dev/null
 wait_bg 101-alpha
-check "#117 AC5: a failed watchdog sleep doesn't kill the lane" "$(yes_if sent 'Lane #101: handoff: survived')"
+check "#117 AC5: a failed watchdog sleep doesn't kill the lane" "$(yes_if sent 'Lane #101 (lane text, not PO): handoff: survived')"
 check "#117 AC5: a failed watchdog sleep reports no exit or timeout" "$(yes_if not grep -qE 'lane process exited|lane timed out' "$REX_LOG")"
 
 # #117 AC6: the runner keeps an ssh command the user set; GIT_ASKPASS is /usr/bin/false

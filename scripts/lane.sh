@@ -230,10 +230,27 @@ _lane_check_rex() {
   [[ "$REX_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { printf 'REX_BLOCK contains invalid characters\n' >&2; return 1; }
 }
 
-# Point the lane's Stop hook at the current foreman pane.
+# Point the lane's Stop hook at the current foreman pane via a file the agent can't edit (#118).
+# Written first, so a lane that breaks its .env.lane can't stop it; the .env.lane copy is display only.
 _lane_set_coords() {
-  sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" &&
-    printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s\n' "$REX_SESSION" "$REX_BLOCK" >> "$1/.env.lane"
+  local coordsfile coords
+  coordsfile="$(_lane_coordsfile "$1")" || return 1
+  coords="$(printf 'REX_SESSION_ID=%s\nFOREMAN_BLOCK=%s' "$REX_SESSION" "$REX_BLOCK")"
+  # rm, then noclobber, so a planted symlink is never written through.
+  [[ ! -L "${coordsfile%/*}" ]] && (umask 077; mkdir -p "${coordsfile%/*}") && chmod 700 "${coordsfile%/*}" &&
+    rm -f "$coordsfile" && (umask 077; set -C; printf '%s\n' "$coords" > "$coordsfile") || return 1
+  sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" && printf '%s\n' "$coords" >> "$1/.env.lane"
+}
+
+# The foreman's Rex session for this lane, from the trusted coords file.
+_lane_coords_session() {
+  grep -m1 '^REX_SESSION_ID=' "$(_lane_coordsfile "$1")" 2>/dev/null | cut -d= -f2-
+}
+
+_lane_coordsfile() {
+  local git_dir
+  git_dir="$(git -C "${1%/.worktrees/*}" rev-parse --absolute-git-dir)" || return 1
+  printf '%s/lane-coords/%s\n' "$git_dir" "${1##*/}"
 }
 
 _lane_env() {
@@ -625,7 +642,7 @@ lane() {
     if [[ -f "$dir/.env.lane" ]]; then
       local old_block old_session
       old_block="$(grep '^LANE_BLOCK=' "$dir/.env.lane" 2>/dev/null | tail -1 | cut -d= -f2-)" || true
-      old_session="$(grep -m1 '^REX_SESSION_ID=' "$dir/.env.lane" 2>/dev/null | cut -d= -f2-)" || true
+      old_session="$(_lane_coords_session "$dir")" || true
       if [[ -n "$old_block" && "$old_block" =~ ^[a-zA-Z0-9_:-]+$ ]]; then
         rex block close "$old_block" -s "${old_session:-$REX_SESSION}" 2>/dev/null || true
       fi
@@ -633,7 +650,7 @@ lane() {
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
       sed -i '' '/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane"
-      _lane_set_coords "$dir"
+      _lane_set_coords "$dir" || { printf 'could not update Rex coordinates for %s\n' "$dir" >&2; return 1; }
       # Sync Claude Code hooks from main checkout so the worktree runs the latest version.
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null
     fi
@@ -769,9 +786,8 @@ _lane_add_worktree() {
 PORT=$port
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:$port
 ISSUE=$issue
-REX_SESSION_ID=${REX_SESSION}
-FOREMAN_BLOCK=${REX_BLOCK}
 EOF
+  _lane_set_coords "$dir" || { echo "could not write the Rex coordinates for $dir" >&2; return 1; }
 
   if [[ -d "$root/node_modules" ]]; then
     cp -c -R "$root/node_modules" "$dir/node_modules" 2>/dev/null ||
@@ -810,7 +826,7 @@ lane_done() {
   local lane_block="" rex_session_id=""
   if [[ -f "$dir/.env.lane" ]]; then
     lane_block="$(grep '^LANE_BLOCK=' "$dir/.env.lane" 2>/dev/null | tail -1 | cut -d= -f2-)" || true
-    rex_session_id="$(grep -m1 '^REX_SESSION_ID=' "$dir/.env.lane" 2>/dev/null | cut -d= -f2-)" || true
+    rex_session_id="$(_lane_coords_session "$dir")" || true
   fi
 
   if [[ "$force" != "--force" ]]; then
@@ -841,7 +857,7 @@ lane_done() {
 
   # Close the lane pane before removing the worktree so .env.lane is still readable on retry.
   if [[ -n "$lane_block" ]]; then
-    rex block close "$lane_block" -s "$rex_session_id" 2>/dev/null || true
+    rex block close "$lane_block" -s "${rex_session_id:-${REX_SESSION:-}}" 2>/dev/null || true
   fi
 
   # Git's force option removes ignored build output such as .next and node_modules.
@@ -849,7 +865,7 @@ lane_done() {
     echo "could not remove git worktree $dir" >&2
     cleanup_failed=1
   fi
-  rm -f "$(_lane_pidfile "$dir")"
+  rm -f "$(_lane_pidfile "$dir")" "$(_lane_coordsfile "$dir")"
   if ! git worktree prune; then
     echo "could not prune git worktrees" >&2
     cleanup_failed=1
@@ -899,6 +915,8 @@ lane_status() {
         if [[ "$worktree" == */.worktrees/* ]]; then
           # Written by scripts/hooks/lane-signal-notify.sh when the foreman pane wasn't reached.
           signal="-"
+          # LEGACY: started by a lane.sh older than #118, so the hook still uses .env.lane coords.
+          [[ -e "$(_lane_coordsfile "$worktree")" ]] || signal="LEGACY"
           [[ -f "$worktree/.lane-signal-undelivered" ]] && signal="UNDELIVERED"
           mode=pane
           [[ "$(_lane_env "$worktree" LANE_MODE)" == background ]] && mode="background:$(_lane_bg_state "$worktree")"

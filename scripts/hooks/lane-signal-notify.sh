@@ -14,31 +14,43 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 mark_undelivered() { { rm -f "$root/.lane-signal-undelivered"; (set -C; printf '%s\n' "$1" > "$root/.lane-signal-undelivered"); } 2>/dev/null; }
 
 _get_env() { grep -m1 "^${1}=" "$2" 2>/dev/null | cut -d= -f2-; }
-ISSUE="$(_get_env ISSUE "$root/.env.lane")"
-REX_SESSION_ID="$(_get_env REX_SESSION_ID "$root/.env.lane")"
-FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$root/.env.lane")"
+# From the worktree name, not .env.lane, so a lane can't report as another lane (#118).
+ISSUE="${root##*/}"; ISSUE="${ISSUE%%-*}"
+[[ "$ISSUE" =~ ^[0-9]+$ ]] || { mark_undelivered "worktree name ${root##*/} has no issue number"; exit 0; }
+# The foreman's pane comes from the main checkout's git dir, written by scripts/lane (#118):
+# the agent can edit .env.lane and would point its signals at another pane.
+coords="$(git -C "${root%/.worktrees/*}" rev-parse --absolute-git-dir 2>/dev/null)/lane-coords/${root##*/}"
+legacy=""
+if [[ ! -e "$coords" && ! -L "$coords" && ! -L "${coords%/*}" ]]; then
+  # Lane started by a lane.sh older than #118: no coords file yet, so use .env.lane until it restarts.
+  coords="$root/.env.lane"; legacy=" (legacy coords, restart this lane)"
+fi
+[[ -f "$coords" && ! -L "$coords" && ! -L "${coords%/*}" ]] ||
+  { mark_undelivered "missing or symlinked coords file $coords; rerun scripts/lane $ISSUE"; exit 0; }
+REX_SESSION_ID="$(_get_env REX_SESSION_ID "$coords")"
+FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$coords")"
 
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || { mark_undelivered "invalid ISSUE in .env.lane"; exit 0; }
-[[ "$REX_SESSION_ID" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid REX_SESSION_ID in .env.lane"; exit 0; }
-[[ "$FOREMAN_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid FOREMAN_BLOCK in .env.lane"; exit 0; }
+[[ "$REX_SESSION_ID" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid REX_SESSION_ID in $coords"; exit 0; }
+[[ "$FOREMAN_BLOCK" =~ ^[a-zA-Z0-9_:-]+$ ]] || { mark_undelivered "missing or invalid FOREMAN_BLOCK in $coords"; exit 0; }
 
 SIGNAL_VOCAB_RE='^(handoff|blocked): '
 
 signal=""
-[[ -f "$root/.lane-signal" ]] && signal="$(tr -dc '[:print:]' < "$root/.lane-signal")"
+# Squeeze spaces: padding could wrap a fake unmarked "Lane #N:" onto its own pane line.
+[[ -f "$root/.lane-signal" ]] && signal="$(tr -dc '[:print:]' < "$root/.lane-signal" | tr -s ' ')"
 # Cap what an agent can type into the foreman pane.
 signal="${signal:0:200}"
 
-# Only a valid signal carries agent-written text; branch and commit subject never reach the pane.
+# Only a valid signal carries agent-written text, marked so the foreman never reads it as the PO.
 if [[ "$signal" =~ $SIGNAL_VOCAB_RE ]]; then
-  msg="Lane #$ISSUE: $signal"
+  msg="Lane #$ISSUE$legacy (lane text, not PO): $signal"
 elif [[ -f "$root/.lane-signal" ]]; then
-  msg="Lane #$ISSUE: blocked: lane stopped without a valid signal"
+  msg="Lane #$ISSUE$legacy: blocked: lane stopped without a valid signal"
 elif [[ -n "${LANE_RUNNER:-}" ]]; then
   # A background lane's runner reports the exit itself; one message, not two.
   exit 0
 else
-  msg="Lane #$ISSUE: no signal yet (may be waiting on reviewers)"
+  msg="Lane #$ISSUE$legacy: no signal yet (may be waiting on reviewers)"
 fi
 
 # On a failed send, keep .lane-signal so the next turn retries it.

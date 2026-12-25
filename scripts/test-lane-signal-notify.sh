@@ -33,7 +33,11 @@ new_lane() {
   git -C "$lane" init -q
   git -C "$lane" checkout -q -b fix/63-slug
   git -C "$lane" commit -q --allow-empty -m "last thing"
-  printf 'ISSUE=63\nREX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$lane/.env.lane"
+  printf 'ISSUE=63\n' > "$lane/.env.lane"
+  # The hook reads the foreman's coords from the main checkout's git dir (#118).
+  git init -q "$tmp/$1"
+  mkdir -p "$tmp/$1/.git/lane-coords"
+  printf 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n' > "$tmp/$1/.git/lane-coords/63-slug"
   : > "$REX_LOG"
 }
 stop() { (cd "$lane" && PATH="$stub:$PATH" bash "$HOOK" < /dev/null); }
@@ -49,7 +53,7 @@ check "AC1: no signal -> no signal yet wording without branch or last commit" "$
 # AC3: no-signal message sent, then handoff written -> handoff delivered
 echo "handoff: PR #99 ready for review" > "$lane/.lane-signal"
 stop
-check "AC3: handoff after fallback -> delivered" "$(sent_text 'Lane #63: handoff: PR #99 ready for review' && echo 1 || echo 0)"
+check "AC3: handoff after fallback -> delivered" "$(sent_text 'Lane #63 (lane text, not PO): handoff: PR #99 ready for review' && echo 1 || echo 0)"
 
 # AC4: blocked, then later handoff -> both delivered
 new_lane ac4
@@ -57,8 +61,8 @@ echo "blocked: need a secret" > "$lane/.lane-signal"
 stop
 echo "handoff: PR #99 ready for review" > "$lane/.lane-signal"
 stop
-check "AC4: blocked delivered" "$(sent_text 'Lane #63: blocked: need a secret' && echo 1 || echo 0)"
-check "AC4: later handoff delivered" "$(sent_text 'Lane #63: handoff: PR #99 ready for review' && echo 1 || echo 0)"
+check "AC4: blocked delivered" "$(sent_text 'Lane #63 (lane text, not PO): blocked: need a secret' && echo 1 || echo 0)"
+check "AC4: later handoff delivered" "$(sent_text 'Lane #63 (lane text, not PO): handoff: PR #99 ready for review' && echo 1 || echo 0)"
 
 # AC5: Stop runs again after a delivered signal -> the signal is not redelivered
 new_lane ac5
@@ -73,7 +77,7 @@ new_lane cap
 printf 'handoff: %s' "$(printf 'x%.0s' {1..5000})" > "$lane/.lane-signal"
 stop
 line="$(grep '^send -s ses1 -b blk1 ' "$REX_LOG")"
-msg="${line#send -s ses1 -b blk1 Lane #63: }"
+msg="${line#send -s ses1 -b blk1 Lane #63 (lane text, not PO): }"
 check "cap: 5000-char signal delivered once" "$([[ $(sends) -eq 1 ]] && echo 1 || echo 0)"
 check "cap: delivered signal is 200 chars" "$([[ ${#msg} -eq 200 ]] && echo 1 || echo 0)"
 
