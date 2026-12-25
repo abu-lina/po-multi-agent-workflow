@@ -49,3 +49,4 @@ bash tests/scripts/sync-workflow-release.test.sh
 bash tests/scripts/sync-polish.test.sh
 bash tests/scripts/lane-signal-notify.test.sh
 bash tests/scripts/shellcheck-lint.test.sh
+bash tests/scripts/lane-gnu-sed.test.sh

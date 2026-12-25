@@ -239,7 +239,9 @@ _lane_set_coords() {
   # rm, then noclobber, so a planted symlink is never written through.
   [[ ! -L "${coordsfile%/*}" ]] && (umask 077; mkdir -p "${coordsfile%/*}") && chmod 700 "${coordsfile%/*}" &&
     rm -f "$coordsfile" && (umask 077; set -C; printf '%s\n' "$coords" > "$coordsfile") || return 1
-  sed -i '' '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" && printf '%s\n' "$coords" >> "$1/.env.lane"
+  # -i.bak, not -i '': GNU sed reads '' as the script (#128).
+  sed -i.bak '/^REX_SESSION_ID=/d;/^FOREMAN_BLOCK=/d' "$1/.env.lane" && rm -f "$1/.env.lane.bak" &&
+    printf '%s\n' "$coords" >> "$1/.env.lane"
 }
 
 # The foreman's Rex session for this lane, from the trusted coords file.
@@ -360,8 +362,10 @@ _lane_bg_state() {
 _lane_bg_launch() {
   local issue="$1" dir="$2" model="$3" sid="$4" mode="$5" prompt="$6" self pid pidfile log="$2/.lane.log"
   # The length check first: a longer number overflows bash arithmetic.
-  [[ "${LANE_TIMEOUT:-7200}" =~ ^[1-9][0-9]{0,5}$ ]] && (( ${LANE_TIMEOUT:-7200} <= 604800 )) ||
-    { printf 'lane #%s: LANE_TIMEOUT must be whole seconds from 1 to 604800 (7 days), got %q\n' "$issue" "$LANE_TIMEOUT" >&2; return 1; }
+  if ! { [[ "${LANE_TIMEOUT:-7200}" =~ ^[1-9][0-9]{0,5}$ ]] && (( ${LANE_TIMEOUT:-7200} <= 604800 )); }; then
+    printf 'lane #%s: LANE_TIMEOUT must be whole seconds from 1 to 604800 (7 days), got %q\n' "$issue" "$LANE_TIMEOUT" >&2
+    return 1
+  fi
   # The agent can plant a FIFO (the runner's >> would block) or a symlink (it would append through it).
   if [[ -L "$log" || ( -e "$log" && ! -f "$log" ) ]]; then
     printf 'lane #%s: %s is not a regular file; remove it and retry\n' "$issue" "$log" >&2
@@ -382,7 +386,7 @@ _lane_bg_launch() {
   # umask, not mkdir -m (SC2174); chmod still fixes an existing dir. rm, then noclobber, so a
   # symlink planted after the check is never written through.
   if ! { (umask 077; mkdir -p "${pidfile%/*}") && chmod 700 "${pidfile%/*}" && rm -f "$pidfile" && (set -C; printf '%s\n' "$pid" > "$pidfile") &&
-    sed -i '' '/^LANE_PID=/d' "$dir/.env.lane" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
+    sed -i.bak '/^LANE_PID=/d' "$dir/.env.lane" && rm -f "$dir/.env.lane.bak" && printf 'LANE_PID=%s\n' "$pid" >> "$dir/.env.lane"; }; then
     # Nothing could stop a runner whose PID isn't recorded.
     kill -KILL -- "-$pid" 2>/dev/null
     rm -f "$pidfile"
@@ -647,7 +651,7 @@ lane() {
       # Clear stale signal state from the previous session (.lane-signal-fallback: pre-#88 worktrees).
       rm -f "$dir/.lane-signal" "$dir/.lane-signal-sent" "$dir/.lane-signal-fallback" "$dir/.lane-signal-undelivered"
       # Update Rex coordinates so the Stop hook targets the current session.
-      sed -i '' '/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane"
+      sed -i.bak '/^LANE_BLOCK=/d;/^LANE_MODE=/d;/^LANE_SESSION_ID=/d;/^LANE_MODEL=/d;/^LANE_PID=/d' "$dir/.env.lane" && rm -f "$dir/.env.lane.bak"
       _lane_set_coords "$dir" || { printf 'could not update Rex coordinates for %s\n' "$dir" >&2; return 1; }
       # Sync Claude Code hooks from main checkout so the worktree runs the latest version.
       [[ -d "$root/scripts/hooks" ]] && cp -f "$root"/scripts/hooks/*.sh "$dir/scripts/hooks/" 2>/dev/null

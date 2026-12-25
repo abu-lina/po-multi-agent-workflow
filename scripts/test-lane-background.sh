@@ -363,7 +363,7 @@ lane start 104 delta --background > /dev/null; wait_bg 104-delta  # recreate aft
 mock_reset
 echo 30 > "$mock/sleep"; touch "$mock/ghsleep"
 # An invalid LANE_MODEL makes reply look up the issue type, which the stub slows down.
-sed -i '' 's/^LANE_MODEL=.*/LANE_MODEL=bad model/' "$(wt 104-delta)/.env.lane"
+sed -i.bak 's/^LANE_MODEL=.*/LANE_MODEL=bad model/' "$(wt 104-delta)/.env.lane"; rm -f "$(wt 104-delta)/.env.lane.bak"
 calls_before="$(cat "$mock/claude.calls")"
 (lane reply 104 one > /dev/null; echo $? > "$T/rc1") & (lane reply 104 two > /dev/null; echo $? > "$T/rc2") & wait
 sleep 1
@@ -399,7 +399,7 @@ check "AC14: restart kills what a killed runner left behind" "$(yes_if gone "$sp
 kill "$spid" 2>/dev/null; wait_bg 104-delta
 # LANE_PID is agent-writable: a forged one naming a group outside the lane kills nothing.
 set -m; sleep 30 & fpid=$!; set +m
-sed -i '' '/^LANE_PID=/d' "$(wt 104-delta)/.env.lane"; echo "LANE_PID=$fpid" >> "$(wt 104-delta)/.env.lane"
+sed -i.bak '/^LANE_PID=/d' "$(wt 104-delta)/.env.lane"; rm -f "$(wt 104-delta)/.env.lane.bak"; echo "LANE_PID=$fpid" >> "$(wt 104-delta)/.env.lane"
 lane start 104 --background > /dev/null; wait_bg 104-delta
 check "AC14: a forged LANE_PID outside the lane is not killed" "$(yes_if running "$fpid")"
 kill "$fpid" 2>/dev/null

@@ -36,7 +36,7 @@ check "clear: with nothing open it says so and fails" "$([[ $rc -ne 0 ]] && grep
 adv start 42 strategy --po-ok >/dev/null
 adv start 42 strategy --po-ok >/dev/null
 envf="$(find "$ADVISOR_HOME" -path '*/open/env')"
-sed -i '' $'s/^JOB=.*/JOB=\e[2Jevil/' "$envf"
+sed -i.bak $'s/^JOB=.*/JOB=\e[2Jevil/' "$envf"; rm -f "$envf.bak"
 out="$(adv list)"
 check "list: a forged JOB is not printed" "$([[ "$out" != *evil* && "$out" == *unreadable* ]] && echo 1 || echo 0)"
 adv clear 42 >/dev/null
