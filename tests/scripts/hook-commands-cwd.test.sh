@@ -10,14 +10,17 @@ PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 
-# A stub project: each hook script prints "ran:<path>", so output shows which copy ran.
-fake="$(mktemp -d)"
+HOOK_PATH_RE='(\.claude/hooks|scripts/hooks)/[A-Za-z0-9._/-]+\.sh'
+
+# A stub project: each hook script prints "ran:<path>" and exits $STUB_EXIT, so the output
+# shows which copy ran and the exit code shows whether a guard's own deny passes through.
+stub_repo="$(mktemp -d)"
 outside="$(mktemp -d)"
-trap 'rm -rf "$fake" "$outside"' EXIT
-git -C "$fake" init -q
-for h in $(grep -oE '(\.claude/hooks|scripts/hooks)/[A-Za-z0-9._/-]+\.sh' "$SETTINGS" | sort -u); do
-  mkdir -p "$fake/$(dirname "$h")"
-  printf 'echo "ran:%s"\n' "$h" > "$fake/$h"
+trap 'rm -rf "$stub_repo" "$outside"' EXIT
+git -C "$stub_repo" init -q
+for path in $(grep -oE "$HOOK_PATH_RE" "$SETTINGS" | sort -u); do
+  mkdir -p "$stub_repo/$(dirname "$path")"
+  printf 'echo "ran:%s"; exit "${STUB_EXIT:-0}"\n' "$path" > "$stub_repo/$path"
 done
 if git -C "$outside" rev-parse >/dev/null 2>&1; then
   echo "FAIL: precondition, $outside is inside a git repo"; exit 1
@@ -25,59 +28,51 @@ fi
 
 # Runs one hook command the way Claude Code does: a shell, a cwd, an env. Sets out, err, code.
 run_hook() { # <cwd> <project dir or empty for unset> <command>
-  local e; e="$(mktemp)"
+  local errfile; errfile="$(mktemp)"
   if [[ -n "$2" ]]; then
-    out="$(cd "$1" && CLAUDE_PROJECT_DIR="$2" sh -c "$3" </dev/null 2>"$e")"; code=$?
+    out="$(cd "$1" && CLAUDE_PROJECT_DIR="$2" sh -c "$3" </dev/null 2>"$errfile")"; code=$?
   else
-    out="$(cd "$1" && env -u CLAUDE_PROJECT_DIR sh -c "$3" </dev/null 2>"$e")"; code=$?
+    out="$(cd "$1" && env -u CLAUDE_PROJECT_DIR sh -c "$3" </dev/null 2>"$errfile")"; code=$?
   fi
-  err="$(cat "$e")"; rm -f "$e"
+  err="$(cat "$errfile")"; rm -f "$errfile"
 }
+
+# check <name> <condition result 0|1>; on failure, shows what the last run_hook saw.
+check() {
+  if [[ "$2" == 1 ]]; then pass "$1"; else fail "$1 (exit $code, out: ${out:0:200}, err: ${err:0:200})"; fi
+}
+stub_ran() { [[ -n "$script" && "$out" == *"ran:$script"* ]] && echo 1 || echo 0; }
 
 n=0
 while IFS= read -r entry; do
   n=$((n + 1))
-  event="$(jq -r .e <<<"$entry")"
-  cmd="$(jq -r .c <<<"$entry")"
-  script="$(grep -oE '(\.claude/hooks|scripts/hooks)/[A-Za-z0-9._/-]+\.sh' <<<"$cmd" | head -n 1)"
+  event="$(jq -r .event <<<"$entry")"
+  command="$(jq -r .command <<<"$entry")"
+  script="$(grep -oE "$HOOK_PATH_RE" <<<"$command" | head -n 1)"
   name="$event ${script:-<no script path>}"
 
-  run_hook "$ROOT" "$fake" "$cmd"
-  if [[ "$out" == *"ran:$script"* ]]; then
-    pass "AC1 $name resolves the repo from CLAUDE_PROJECT_DIR before the cwd's git repo"
-  else
-    fail "AC1 $name resolves the repo from CLAUDE_PROJECT_DIR before the cwd's git repo (exit $code, out: ${out:0:200}, err: ${err:0:200})"
-  fi
+  run_hook "$ROOT" "$stub_repo" "$command"
+  check "AC1 $name resolves the repo from CLAUDE_PROJECT_DIR before the cwd's git repo" "$(stub_ran)"
 
-  run_hook "$fake" "" "$cmd"
-  if [[ "$out" == *"ran:$script"* ]]; then
-    pass "AC1 $name falls back to git when CLAUDE_PROJECT_DIR is unset"
-  else
-    fail "AC1 $name falls back to git when CLAUDE_PROJECT_DIR is unset (exit $code, err: ${err:0:200})"
-  fi
+  run_hook "$stub_repo" "" "$command"
+  check "AC1 $name falls back to git when CLAUDE_PROJECT_DIR is unset" "$(stub_ran)"
 
-  run_hook "$outside" "$fake" "$cmd"
-  if [[ "$out" == *"ran:$script"* ]]; then
-    pass "AC3 $name runs from a non-git cwd with CLAUDE_PROJECT_DIR set"
-  else
-    fail "AC3 $name runs from a non-git cwd with CLAUDE_PROJECT_DIR set (exit $code, err: ${err:0:200})"
-  fi
+  run_hook "$outside" "$stub_repo" "$command"
+  check "AC3 $name runs from a non-git cwd with CLAUDE_PROJECT_DIR set" "$(stub_ran)"
 
-  run_hook "$outside" "" "$cmd"
+  STUB_EXIT=2 run_hook "$outside" "$stub_repo" "$command"
+  check "AC2 $name passes its script's own exit 2 through when the script is found" \
+    "$([[ "$code" == 2 && "$(stub_ran)" == 1 ]] && echo 1 || echo 0)"
+
+  run_hook "$outside" "" "$command"
   if [[ "$event" == PreToolUse ]]; then
-    if [[ "$code" == 2 && "$err" == *CLAUDE_PROJECT_DIR* ]]; then
-      pass "AC2 guard $name denies with a recovery hint when its script can't be found"
-    else
-      fail "AC2 guard $name denies with a recovery hint when its script can't be found (exit $code, err: ${err:0:200})"
-    fi
+    check "AC2 guard $name denies with a recovery hint when its script can't be found" \
+      "$([[ "$code" == 2 && "$err" == *CLAUDE_PROJECT_DIR* ]] && echo 1 || echo 0)"
   else
-    if [[ "$code" == 0 && -z "$out" && -z "$err" ]]; then
-      pass "AC2 $name stays quiet when its script can't be found"
-    else
-      fail "AC2 $name stays quiet when its script can't be found (exit $code, out: ${out:0:200}, err: ${err:0:200})"
-    fi
+    check "AC2 $name stays quiet when its script can't be found" \
+      "$([[ "$code" == 0 && -z "$out" && -z "$err" ]] && echo 1 || echo 0)"
   fi
-done < <(jq -c '.hooks | to_entries[] | .key as $e | .value[].hooks[] | {e: $e, c: .command}' "$SETTINGS")
+done < <(jq -c '.hooks | to_entries[] | .key as $event | .value[].hooks[] | {event: $event, command: .command}' "$SETTINGS")
 
 if [[ "$n" -gt 0 ]]; then pass "settings.json has hook commands to test ($n)"; else fail "no hook commands found in $SETTINGS"; fi
 if grep -qF 'tests/scripts/hook-commands-cwd.test.sh' "$ROOT/scripts/verify"; then
