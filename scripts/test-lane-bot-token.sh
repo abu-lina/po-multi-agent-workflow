@@ -182,6 +182,19 @@ check "AC4: LANE_REQUIRE_BOT=1: lane start refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "AC4: LANE_REQUIRE_BOT=1: message names scripts/lane token" "$(yes_if grep -qF 'scripts/lane token' <<< "$out")"
 check "AC4: LANE_REQUIRE_BOT=1: no worktree and no pane" "$({ [ ! -d "$(wt 104-delta)" ] && [ ! -f "$mock/split.cmd" ]; } > /dev/null 2>&1 && echo 1 || echo 0)"
 
+# AC4 (review): an unreadable token never quietly falls back to the owner when LANE_REQUIRE_BOT=1
+printf 'bad token;rm\n' > "$mock/keychain/$LANE_KEYCHAIN_SERVICE"
+calls="$(cat "$mock/claude.calls")"
+LANE_REQUIRE_BOT=1 lane start 103 --background > /dev/null; wait_bg 103-gamma
+check "AC4: malformed token with LANE_REQUIRE_BOT=1: claude never starts" "$(yes_if [ "$(cat "$mock/claude.calls")" == "$calls" ])"
+lane start 103 --background > /dev/null; wait_bg 103-gamma
+check "AC4: malformed token without LANE_REQUIRE_BOT: lane runs with no GH_TOKEN" "$(yes_if grep -qx 'GH_TOKEN=none' <<< "$(claude_env)")"
+clear_token
+out="$(LANE_REQUIRE_BOT=1 lane reply 103 'go on')"; rc=$?
+check "AC4: LANE_REQUIRE_BOT=1: lane reply refuses with no token" "$({ [ "$rc" -ne 0 ] && grep -qF 'scripts/lane token' <<< "$out"; } > /dev/null 2>&1 && echo 1 || echo 0)"
+out="$(cd "$repo" && PATH="$bin:$PATH" bash "$SCRIPTS/lane.sh" token --check 2>&1)"
+check "AC1: scripts/lane.sh token --check works when run directly" "$(yes_if grep -qF 'not set' <<< "$out")"
+
 # AC5: the foreman's gh keeps the owner login; nothing leaks into the calling shell
 set_token; : > "$GH_LOG"
 lane start 103 --background > /dev/null; wait_bg 103-gamma

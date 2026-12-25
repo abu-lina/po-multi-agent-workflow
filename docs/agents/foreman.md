@@ -46,7 +46,7 @@ Lanes run `gh` and `git push` as a bot with the Write role, so a hijacked lane c
 - Push goes out as the bot only when `origin` is an `https://github.com/...` URL; an ssh remote still uses the owner's key.
 - No token: `lane start` warns ("lane runs with the owner's login; run scripts/lane token") and the lane runs as before. Set `LANE_REQUIRE_BOT=1` in your shell to refuse instead.
 - Lane PRs are opened by the bot; commits keep the owner's name. The owner reviews and approves them.
-- Defense in depth, not a sandbox: the lane runs as the same macOS user, so a lane that tries hard can still reach the owner's own `gh` login.
+- Defense in depth, not a sandbox: the lane runs as the same macOS user, and the owner's `gh` login stays in the keyring. The bot stops accidental admin use; a hostile lane can still reach the owner's login (`env -u GH_TOKEN gh ...`, `gh auth token`, `git -c credential.helper=osxkeychain push`).
 
 ## Stage 0 — Idea detection
 

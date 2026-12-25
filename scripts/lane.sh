@@ -184,10 +184,17 @@ _lane_bot_check() {
 # Export the bot identity into this process only; call it in the subshell or process that execs claude.
 # GH_TOKEN goes through the environment, never argv. The empty helper drops every inherited one (the
 # owner's osxkeychain or gh helper), then gh answers git with GH_TOKEN.
+# An unreadable token (timeout, malformed) fails closed with LANE_REQUIRE_BOT=1; a missing one was checked at start.
 _lane_bot_export() {
-  local tok
-  tok="$(_lane_kc -w)" && [[ -n "$tok" ]] || return 0
-  [[ "$tok" =~ ^[A-Za-z0-9_]+$ ]] || { printf 'lane bot token in the keychain is malformed; run scripts/lane token\n' >&2; return 0; }
+  local tok rc=0
+  tok="$(_lane_kc -w)" || rc=$?
+  if [[ "$rc" == 142 || ( -n "$tok" && ! "$tok" =~ ^[A-Za-z0-9_]+$ ) ]]; then
+    printf 'lane bot token: keychain read timed out or the token is malformed; run scripts/lane token --check\n' >&2
+    [[ "${LANE_REQUIRE_BOT:-}" == 1 ]] && return 1
+    return 0
+  fi
+  [[ -n "$tok" ]] || { [[ "${LANE_REQUIRE_BOT:-}" == 1 ]] && return 1; return 0; }
+  # shortcut: replaces any GIT_CONFIG_COUNT entries the caller exported; append at its offset if someone needs them.
   export GH_TOKEN="$tok" GIT_CONFIG_COUNT=2 \
     GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='' \
     GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
@@ -406,7 +413,7 @@ _lane_bg_run() {
     ssh=(GIT_SSH_COMMAND="ssh -o BatchMode=yes")
   started=$SECONDS
   # The subshell holds the bot token and execs, so $! is claude and the runner never has GH_TOKEN.
-  ( _lane_bot_export; exec env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
+  ( _lane_bot_export || exit 1; exec env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
     claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" ) < /dev/null >> "$log" 2>&1 &
   cpid=$!
   # Watchdog: after LANE_TIMEOUT, TERM claude and its children, then KILL what is left (a process
@@ -692,6 +699,7 @@ lane_reply() {
   [[ "$(_lane_env "$dir" LANE_MODE)" == background ]] ||
     { printf 'lane #%s is not a background lane; answer it in its pane\n' "$issue" >&2; return 1; }
   _lane_check_rex || return 1
+  _lane_bot_check || return 1
   # mkdir is atomic: one reply at a time from the running check until LANE_PID is written.
   lock="$dir/.lane-reply.lock"
   mkdir "$lock" 2>/dev/null ||
@@ -935,6 +943,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     register) lane_register "$@" ;;
     reply)  lane_reply "$@" ;;
     log)    lane_log "$@" ;;
+    token)  lane_token "$@" ;;
     *)
       printf 'usage: scripts/lane.sh {status|token [--check]|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
       exit 2
