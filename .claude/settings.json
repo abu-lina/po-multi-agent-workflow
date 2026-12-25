@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Write",
+      "Edit",
       "Bash(npm *)",
       "Bash(npx *)",
       "Bash(git *)",
@@ -9,6 +10,8 @@
       "Bash(gh pr create *)",
       "Bash(gh pr ready *)",
       "Bash(bash scripts/verify)",
+      "Bash(bash scripts/test-*.sh)",
+      "Bash(bash tests/scripts/*.test.sh)",
       "Bash(gh pr checks)",
       "Bash(pwd *)",
       "Bash(ls *)",
@@ -43,6 +46,7 @@
       "Bash(git config --global*)",
       "Bash(pass-cli *)",
       "Write(.env.local)",
+      "Edit(.env.local)",
       "Bash(gh pr merge)",
       "Bash(gh pr merge *)",
       "Bash(git push* +*)",
