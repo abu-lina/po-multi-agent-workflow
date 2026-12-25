@@ -379,6 +379,8 @@ echo "blocked: need input" > "$mock/signal"
 REX_SESSION=ses3 REX_BLOCK=blk3 lane reply 104 "refresh" > /dev/null
 wait_bg 104-delta
 check "AC16: the resumed lane's signal reaches the current foreman pane" "$(yes_if sent 'Lane #104 (lane text, not PO): blocked: need input' ses3 blk3)"
+check "#118 AC3: reply writes the current coords to the file outside the worktree" \
+  "$(yes_if bash -c 'grep -qx REX_SESSION_ID=ses3 "$1" && grep -qx FOREMAN_BLOCK=blk3 "$1"' _ "$repo/.git/lane-coords/104-delta")"
 check "AC16: reply leaves one current REX_SESSION_ID and FOREMAN_BLOCK" \
   "$(yes_if bash -c '[[ $(grep -c "^REX_SESSION_ID=" "$1") -eq 1 && $(grep -c "^FOREMAN_BLOCK=" "$1") -eq 1 ]] && grep -qx REX_SESSION_ID=ses3 "$1" && grep -qx FOREMAN_BLOCK=blk3 "$1"' _ "$(wt 104-delta)/.env.lane")"
 
