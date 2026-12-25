@@ -228,8 +228,9 @@ check_target() {
 # "sh -c 'claude ...'", closes when claude exits, leaving no shell to restart in.
 check_pid() {
   local pid="$1" ppid pcomm
-  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null ||
+  if ! { [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; }; then
     fail_step "find this claude process (run from the foreman's claude)"
+  fi
   ppid="$(ps -o ppid= -p "$pid" | tr -d ' ')"
   pcomm="$(basename -- "$(ps -o comm= -p "$ppid" 2>/dev/null)")"
   [[ "${pcomm#-}" =~ ^(bash|zsh|sh|fish|dash|ksh)$ && ! " $(ps -o args= -p "$ppid") " =~ \ -[a-zA-Z]*c\  ]] ||
@@ -293,6 +294,7 @@ cmd_restart() {
   keep=0
   if [[ "$(basename -- "$file")" == foreman-handover.* && -f "$file" && -O "$file" ]]; then
     # Path baked in now: $file is local and gone by the time the trap fires.
+    # shellcheck disable=SC2064 # expanding $file now is the point; keep is read when the trap fires
     trap "(( keep )) || rm -f $(printf '%q' "$file")" EXIT
   fi
   check_target "$session" "$block"
@@ -302,6 +304,7 @@ cmd_restart() {
   fail() { die "handover failed at step: $*"; }
 
   local start marker why rc i=0 tries="${FOREMAN_EXIT_TRIES:-120}" delay="${FOREMAN_VERIFY_DELAY:-1}"
+  # shellcheck disable=SC2016 # $(cat ...) is literal text for the pane's shell to run
   start="$(printf 'cd %q && claude "$(cat %q)"' "$root" "$file")"
 
   # Let the Bash tool call that ran "run" finish first.
@@ -320,6 +323,7 @@ cmd_restart() {
   done
 
   # The comment starts the next session's merge count, so it waits until the old claude is gone.
+  # shellcheck disable=SC2034 # read by the EXIT trap string set above
   keep=1
   sed '1,/^$/d' "$file" | gh issue comment "$issue" --body-file - > /dev/null ||
     fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "sed '1,/^\$/d' %q | gh issue comment %s --body-file -" "$file" "$issue"); then start claude: $start; handover text: $file"
@@ -329,6 +333,7 @@ cmd_restart() {
     fail "start new claude (rex send failed); start it by hand: $start; handover text: $file"
   why="$(verify_new "$session" "$block" "$marker")"; rc=$?
   if (( rc == 0 )); then
+    # shellcheck disable=SC2034 # read by the EXIT trap string
     keep=0
     return 0
   fi

@@ -89,7 +89,7 @@ check "AC1: no sed .bak file left in the worktree" "$(yes_if bash -c '! ls "$1"/
 pid="$(env_get LANE_PID)"; i=0
 while [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && (( i < 50 )); do sleep 0.1; i=$((i + 1)); done
 
-hits="$(cd "$ROOT" && grep -lF "sed -i ''" scripts/* scripts/hooks/*.sh .claude/hooks/*.sh .claude/hooks/lib/*.sh 2>/dev/null)"
+hits="$(cd "$ROOT" && grep -lE "sed -i ?(''|\"\")" scripts/* scripts/hooks/*.sh .claude/hooks/*.sh .claude/hooks/lib/*.sh 2>/dev/null)"
 check "AC1: no synced script uses sed -i '' (found: ${hits:-none})" "$(yes_if [ -z "$hits" ])"
 
 # AC2: no SC2015 in lane.sh at info level

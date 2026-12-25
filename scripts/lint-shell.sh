@@ -8,4 +8,5 @@ if ! command -v shellcheck > /dev/null; then
   echo "shellcheck not installed; skipping shell lint" >&2
   exit 0
 fi
-shellcheck -x -S info scripts/lane.sh scripts/lane scripts/sync-workflow.sh scripts/hooks/*.sh .claude/hooks/*.sh
+shellcheck -x -S info scripts/lane.sh scripts/lane scripts/sync-workflow.sh scripts/advisor scripts/foreman-handover scripts/review-bundle \
+  scripts/hooks/*.sh scripts/hooks/tests/tool-paths-gates.test.sh .claude/hooks/*.sh .claude/hooks/lib/*.sh

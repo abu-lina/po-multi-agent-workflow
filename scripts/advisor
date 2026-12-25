@@ -300,7 +300,7 @@ cmd_token() {
         while IFS= read -r arg; do fl+=("$arg"); done < <(flags "$tmp" "$tmp/usage.json" "$dl")
         launch_copilot "$tmp" "${fl[@]}" --model claude-sonnet-5.5 --prompt='Reply with the single word ok.' 2>&1 | head -c 2000 | sed 's/^/| /'
         rc="${PIPESTATUS[0]}"; rm -rf "$tmp"
-        [[ "$rc" == 0 ]] && printf 'live check: ok\n' || die "live check failed (status $rc)"
+        if [[ "$rc" == 0 ]]; then printf 'live check: ok\n'; else die "live check failed (status $rc)"; fi
       fi
       return 0 ;;
     "") ;;
@@ -446,7 +446,7 @@ cmd_start() {
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo"
   [[ "$root" == */.worktrees/* ]] && die "run from the main checkout, not a worktree"
   st="$(state_dir)" || exit 1
-  mkdir -p "$st" && chmod 700 "$ADVISOR_HOME" || die "could not create $st"
+  if ! { mkdir -p "$st" && chmod 700 "$ADVISOR_HOME"; }; then die "could not create $st"; fi
   # mkdir is the lock: it fails when an advisor is already open.
   if ! mkdir "$st/open" 2>/dev/null; then
     die "an advisor is already open ($(cmd_list | tr -d '\n')); one at a time, finish or clear it first"
@@ -472,10 +472,10 @@ cmd_start() {
   git -C "$root" archive HEAD | tar -x -C "$scratch/repo" || rollback "could not snapshot the repo"
   find "$scratch/repo" -type l -delete  # a tracked symlink could point outside the snapshot
 
-  sid="$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')"
-  [[ "$sid" =~ $UUID_RE ]] || sid="$(tr 'A-Z' 'a-z' < /proc/sys/kernel/random/uuid 2>/dev/null)"
+  sid="$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+  [[ "$sid" =~ $UUID_RE ]] || sid="$(tr '[:upper:]' '[:lower:]' < /proc/sys/kernel/random/uuid 2>/dev/null)"
   [[ "$sid" =~ $UUID_RE ]] || rollback "could not make a session id"
-  mkdir -p "$st/notes" && printf '%s\n' "$run" > "$st/notes/$issue.run" || rollback "could not record the session"
+  if ! { mkdir -p "$st/notes" && printf '%s\n' "$run" > "$st/notes/$issue.run"; }; then rollback "could not record the session"; fi
   printf 'ISSUE=%s\nJOB=%s\nMODEL=%s\nEFFORT=%s\nREPO=%s\nSCRATCH=%s\nDENY_HOSTS=%s\nRUN=%s\nSESSION_ID=%s\nTURNS=0\nLAST_RC=running\n' \
     "$issue" "$job" "$model" "$effort" "$repo" "$scratch" "$deny_list" "$run" "$sid" > "$st/open/env" ||
     rollback "could not write advisor state"
