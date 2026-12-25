@@ -162,8 +162,7 @@ check "main in linked worktree: message says main is checked out in another work
 check "main in linked worktree: worktree left clean" \
   "$(yes_if [ -z "$(git -C "$wt_parent/wt" status --short)" ])"
 
-# Moved from the retired tests/scripts/lane-check-main.test.sh (#73).
-# Local main only ahead of origin/main -> refuses and asks to push, main unchanged
+# Edge: local main only ahead of origin/main -> refuses and asks to push, main unchanged
 make_behind_repo
 git -C "$local_dir" merge -q --ff-only origin/main || setup_failed "catch up main"
 (cd "$local_dir" && git commit -q --allow-empty -m local-only) || setup_failed "local-only commit"
@@ -173,7 +172,7 @@ check "ahead main: refuses" "$(yes_if [ "$rc" -ne 0 ])"
 check "ahead main: message asks to push" "$(yes_if grep -q 'push these commits' <<<"$out")"
 check "ahead main: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
 
-# Behind main with a rebase in progress -> refuses before fast-forwarding (#70 keeps this)
+# Edge: behind main with rebase-merge/ present (rebase in progress) -> refuses, main not fast-forwarded
 make_behind_repo
 mkdir "$(git -C "$local_dir" rev-parse --absolute-git-dir)/rebase-merge" || setup_failed "fake rebase-merge"
 before="$(git -C "$local_dir" rev-parse main)"
@@ -183,7 +182,7 @@ check "rebase in progress, behind main: message names the rebase" "$(yes_if grep
 check "rebase in progress, behind main: local main not fast-forwarded" \
   "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
 
-# A lone stale REBASE_HEAD is not a rebase in progress for git, so #70 ignores it -> fast-forwards
+# Edge: lone stale REBASE_HEAD (git doesn't count it as a rebase in progress) -> fast-forwards
 make_behind_repo
 touch "$(git -C "$local_dir" rev-parse --absolute-git-dir)/REBASE_HEAD" || setup_failed "stale REBASE_HEAD"
 out="$(run_check)"; rc=$?
