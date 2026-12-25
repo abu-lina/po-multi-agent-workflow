@@ -69,7 +69,7 @@ Review comments count toward the same 3-attempt limit per thread. Three pushes t
 When verify passed locally, CI is green and no blocking or should-fix thread is open:
 
 ```bash
-cat > /tmp/pr-body.md <<'EOF'
+cat > .pr-body.md <<'EOF'
 Closes #<issue>
 
 ## What changed
@@ -85,11 +85,11 @@ Closes #<issue>
 ## Learning
 Each lane adds `docs/ai/learnings/<issue>.md` in its PR with a short title, one-sentence **Learning**, and **Task/PR** issue number (PR number optional). Include the learning sentence in the PR body and final issue comment.
 EOF
-gh api -X PATCH "repos/{owner}/{repo}/pulls/<pr>" -f body="$(cat /tmp/pr-body.md)"
+scripts/lane pr-edit --body-file .pr-body.md
 gh pr ready <pr>
 ```
 
-Write the body to a file first so backticks and `$(` aren't expanded by the shell. Use `gh api -X PATCH` rather than `gh pr edit`: on some `gh` versions `pr edit` fails on a deprecated GraphQL field.
+Write the body to a file inside the worktree first (the Write tool in a background lane) so backticks and `$(` aren't expanded by the shell; don't commit it. `scripts/lane pr-edit` edits only the current branch's PR and refuses a file outside the worktree. Lanes don't run bare `gh pr edit` or `gh api` writes; both are outside the allowlist.
 
 Then post the report on the issue (see `docs/agents/lane.md`, step 7) and end your turn.
 
