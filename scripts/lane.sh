@@ -158,6 +158,61 @@ _lane_is_ui() {
   [[ "$ui" == true ]]
 }
 
+# Lane bot token (#121): one keychain item, read only by the process that becomes claude. Tests may point
+# elsewhere only with LANE_TEST_MODE=1, so a stray variable can't swap the item or the security binary.
+_LANE_KC_SERVICE=po-lane-bot; _LANE_SECURITY_BIN=/usr/bin/security
+if [[ "${LANE_TEST_MODE:-}" == 1 ]]; then
+  _LANE_KC_SERVICE="${LANE_KEYCHAIN_SERVICE:-$_LANE_KC_SERVICE}"; _LANE_SECURITY_BIN="${LANE_SECURITY_BIN:-$_LANE_SECURITY_BIN}"
+fi
+
+# Look up the item; extra args go to security (-w prints the token). 10 s cap: a locked keychain can't hang a lane.
+_lane_kc() {
+  /usr/bin/perl -e 'alarm shift; exec @ARGV' 10 "$_LANE_SECURITY_BIN" find-generic-password \
+    -s "$_LANE_KC_SERVICE" -a "${USER:-$(id -un)}" "$@" 2>/dev/null
+}
+
+# Before anything is made: no token warns, or refuses with LANE_REQUIRE_BOT=1.
+_lane_bot_check() {
+  _lane_kc > /dev/null && return 0
+  if [[ "${LANE_REQUIRE_BOT:-}" == 1 ]]; then
+    printf 'refusing: no lane bot token and LANE_REQUIRE_BOT=1; the owner runs scripts/lane token\n' >&2
+    return 1
+  fi
+  printf "warning: no lane bot token, so the lane runs with the owner's login; run scripts/lane token\n" >&2
+}
+
+# Export the bot identity into this process only; call it in the subshell or process that execs claude.
+# GH_TOKEN goes through the environment, never argv. The empty helper drops every inherited one (the
+# owner's osxkeychain or gh helper), then gh answers git with GH_TOKEN.
+_lane_bot_export() {
+  local tok
+  tok="$(_lane_kc -w)" && [[ -n "$tok" ]] || return 0
+  [[ "$tok" =~ ^[A-Za-z0-9_]+$ ]] || { printf 'lane bot token in the keychain is malformed; run scripts/lane token\n' >&2; return 0; }
+  export GH_TOKEN="$tok" GIT_CONFIG_COUNT=2 \
+    GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='' \
+    GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+}
+
+# scripts/lane token: security prompts for the token itself (hidden, typed twice), so it is never an
+# argument. --check names the login it belongs to and never prints it.
+lane_token() {
+  local tok login
+  case "${1:-}" in
+    "")
+      printf 'Paste the lane bot fine-grained token at the keychain prompt:\n'
+      "$_LANE_SECURITY_BIN" add-generic-password -U -s "$_LANE_KC_SERVICE" -a "${USER:-$(id -un)}" -w ||
+        { printf 'could not store the lane bot token\n' >&2; return 1; }
+      lane_token --check ;;
+    --check)
+      tok="$(_lane_kc -w)"
+      [[ -n "$tok" ]] || { printf 'lane bot token: not set; run scripts/lane token\n' >&2; return 1; }
+      login="$(GH_TOKEN="$tok" env -u GH_HOST gh api user --jq .login 2>/dev/null | tr -dc 'A-Za-z0-9-')"
+      [[ -n "$login" ]] || { printf 'lane bot token: set, but gh api user failed with it (expired or revoked?); run scripts/lane token\n' >&2; return 1; }
+      printf 'lane bot token: set, login %s\n' "$login" ;;
+    *) printf 'usage: scripts/lane token [--check]\n' >&2; return 2 ;;
+  esac
+}
+
 # Model names such as opus, claude-sonnet-4-5 or opus[1m]; never a leading -, which claude would read as a flag.
 _LANE_MODEL_RE='^[A-Za-z0-9][][A-Za-z0-9._-]*$'
 
@@ -350,8 +405,9 @@ _lane_bg_run() {
   [[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ]] && [[ -z "$(git config core.sshCommand)" ]] &&
     ssh=(GIT_SSH_COMMAND="ssh -o BatchMode=yes")
   started=$SECONDS
-  env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
-    claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" < /dev/null >> "$log" 2>&1 &
+  # The subshell holds the bot token and execs, so $! is claude and the runner never has GH_TOKEN.
+  ( _lane_bot_export; exec env LANE_RUNNER=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false "${ssh[@]}" \
+    claude -p --permission-mode default "${id_flag[@]}" --model "$model" --output-format stream-json --verbose -- "$prompt" ) < /dev/null >> "$log" 2>&1 &
   cpid=$!
   # Watchdog: after LANE_TIMEOUT, TERM claude and its children, then KILL what is left (a process
   # stopped on a tty read ignores TERM). _lane_bg_exit reaps its leftover sleep with the group.
@@ -439,11 +495,13 @@ FALLBACK — if no skill above clearly covers a step: /using-agent-skills, then 
 Start with step 0 of lane.md and stop at any "stop and ask" condition. Before stopping, comment on the issue so the foreman is notified.' "$issue"
 }
 
-# Build the claude command string for use inside a rex pane.
+# Build the claude command string for use inside a rex pane. It runs this checkout's scripts/lane _agent,
+# which reads the bot token from the keychain, so the token is never in the pane command.
 _lane_agent_cmd() {
-  local model="${1:-}" dir="$2" model_flag=""
+  local model="${1:-}" dir="$2" model_flag="" self
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane" || return 1
   [[ -n "$model" ]] && model_flag=" --model $(printf '%q' "$model")"
-  printf 'cd %q && claude%s' "$dir" "$model_flag"
+  printf 'cd %q && exec %q _agent%s' "$dir" "$self" "$model_flag"
 }
 
 # Open a rex pane for claude, write LANE_BLOCK to env_file,
@@ -541,6 +599,7 @@ lane() {
 
   _lane_check_rex || return 1
   [[ "$issue" =~ ^[0-9]+$ ]] || { printf 'issue must be a positive integer\n' >&2; return 1; }
+  _lane_bot_check || return 1
 
   local root dir branch port
   root="$(_lane_root)" || { echo "not inside a git repo" >&2; return 1; }
@@ -877,7 +936,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     reply)  lane_reply "$@" ;;
     log)    lane_log "$@" ;;
     *)
-      printf 'usage: scripts/lane.sh {status|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
+      printf 'usage: scripts/lane.sh {status|token [--check]|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
       exit 2
       ;;
   esac

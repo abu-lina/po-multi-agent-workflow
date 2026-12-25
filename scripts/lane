@@ -27,8 +27,11 @@ case "$command" in
   register) lane_register "$@" ;;
   reply) lane_reply "$@" ;;
   log) lane_log "$@" ;;
+  token) lane_token "$@" ;;
+  # Pane lanes start here (_lane_agent_cmd): the bot identity, then claude in place of this process.
+  _agent) _lane_bot_export; exec claude "$@" ;;
   *)
-    printf 'usage: scripts/lane {status|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
+    printf 'usage: scripts/lane {status|token [--check]|start <issue> <slug> [claude] [model] [--background]|reply <issue> <answer>|log <issue> [lines]|register <issue> <block_id>|done <issue> [--force]}\n' >&2
     exit 2
     ;;
 esac
