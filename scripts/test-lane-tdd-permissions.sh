@@ -67,6 +67,19 @@ for c in 'gh pr merge' 'gh pr merge 12 --squash' 'git push --force' \
   check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
 
+# #135 AC1: verify with output redirected to a file is allowed
+check "#135 AC1: verify may redirect to a file" "$(yes_if allowed 'bash scripts/verify > .verify135.log 2>&1')"
+
+# #135 AC2: a lane may edit its own PR body or title; merge, close, base change and gh api writes may not
+for c in 'gh pr edit 134 --body-file /tmp/body.md' 'gh pr edit 134 --title "fix(infra): x"'; do
+  check "#135 AC2: may run: $c" "$(yes_if allowed "$c")"
+done
+for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
+  'gh pr edit 134 --title x --base main' 'gh api -X PATCH repos/o/r/pulls/134 -F body=@b.md' \
+  'gh api -X POST repos/o/r/pulls' 'gh api -X DELETE repos/o/r/git/refs/heads/x'; do
+  check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"
+done
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" == 0 ]] || exit 1
