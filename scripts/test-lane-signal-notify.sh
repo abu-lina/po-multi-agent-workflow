@@ -7,6 +7,8 @@ SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="$SCRIPTS/hooks/lane-signal-notify.sh"
 LANE_SH="$SCRIPTS/lane.sh"
 [[ -f "$HOOK" ]] || { echo "MISSING: $HOOK" >&2; exit 1; }
+# The hook skips the no-signal message under a background runner; test the foreground path (#73).
+unset LANE_RUNNER
 
 PASS=0
 FAIL=0

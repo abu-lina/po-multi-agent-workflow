@@ -162,6 +162,36 @@ check "main in linked worktree: message says main is checked out in another work
 check "main in linked worktree: worktree left clean" \
   "$(yes_if [ -z "$(git -C "$wt_parent/wt" status --short)" ])"
 
+# Edge: local main only ahead of origin/main -> refuses and asks to push, main unchanged
+make_behind_repo
+git -C "$local_dir" merge -q --ff-only origin/main || setup_failed "catch up main"
+(cd "$local_dir" && git commit -q --allow-empty -m local-only) || setup_failed "local-only commit"
+before="$(git -C "$local_dir" rev-parse main)"
+out="$(run_check)"; rc=$?
+check "ahead main: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "ahead main: message asks to push" "$(yes_if grep -q 'push these commits' <<<"$out")"
+check "ahead main: local main unchanged" "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: behind main with rebase-merge/ present (rebase in progress) -> refuses, main not fast-forwarded
+make_behind_repo
+mkdir "$(git -C "$local_dir" rev-parse --absolute-git-dir)/rebase-merge" || setup_failed "fake rebase-merge"
+before="$(git -C "$local_dir" rev-parse main)"
+out="$(run_check)"; rc=$?
+check "rebase in progress, behind main: refuses" "$(yes_if [ "$rc" -ne 0 ])"
+check "rebase in progress, behind main: message names the rebase" "$(yes_if grep -q 'rebase in progress' <<<"$out")"
+check "rebase in progress, behind main: local main not fast-forwarded" \
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse main)" = "$before" ])"
+
+# Edge: lone stale REBASE_HEAD (git doesn't count it as a rebase in progress) -> fast-forwards
+make_behind_repo
+touch "$(git -C "$local_dir" rev-parse --absolute-git-dir)/REBASE_HEAD" || setup_failed "stale REBASE_HEAD"
+out="$(run_check)"; rc=$?
+check "lone REBASE_HEAD: succeeds" "$(yes_if [ "$rc" -eq 0 ])"
+check "lone REBASE_HEAD: says it fast-forwarded 1 commit" \
+  "$(yes_if grep -q 'fast-forwarded local main by 1 commit(s)' <<<"$out")"
+check "lone REBASE_HEAD: HEAD equals origin/main" \
+  "$(yes_if [ "$(git -C "$local_dir" rev-parse HEAD)" = "$(origin_sha)" ])"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" == "0" ]] || exit 1
