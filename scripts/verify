@@ -39,6 +39,7 @@ bash scripts/test-advisor-finish.sh
 bash scripts/test-advisor-status.sh
 bash scripts/test-advisor-docs.sh
 bash scripts/test-sync-rule-docs.sh
+bash scripts/test-e2e-reuse-docs.sh
 bash scripts/test-sync-rule-permissions.sh
 bash tests/scripts/strip-attribution.test.sh
 bash tests/scripts/no-session-rename.test.sh

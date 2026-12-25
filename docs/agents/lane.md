@@ -65,7 +65,7 @@ bash scripts/verify
 
 If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly.
 
-If your own `PORT=<n> npm run dev` is on the port `PLAYWRIGHT_BASE_URL` points at, `npx playwright test` fails loudly with "is already used". Either point `PLAYWRIGHT_BASE_URL` at a free port so Playwright starts its own server against the local Supabase, or set `E2E_REUSE_SERVER=1` to reuse yours. With reuse, the reused server's Supabase target is NOT verified, so make sure it was started against the local stack.
+If your own `PORT=<n> npm run dev` is on the port `PLAYWRIGHT_BASE_URL` points at, `npx playwright test` fails loudly with "is already used". Either point `PLAYWRIGHT_BASE_URL` at a free port so Playwright starts its own server against the local Supabase, or set `E2E_REUSE_SERVER=1` to reuse yours. Playwright does not check which database a reused server talks to, so never reuse a running dev server unless you have confirmed it uses the local database (for example the Supabase URL in the server's env is localhost). A server started with a UAT or production config (such as `dev:uat`) would run the specs against that backend and can write test data there. If you can't confirm the server targets the local database, stop the lane with `blocked: dev port busy, server target not confirmed local`.
 
 ## 5. Push and PR
 
