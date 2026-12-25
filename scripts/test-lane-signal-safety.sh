@@ -17,7 +17,8 @@ stub="$(mktemp -d)"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$stub" "$tmp"' EXIT
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$REX_LOG"\n' > "$stub/rex"
-chmod +x "$stub/rex"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$stub/gh"  # no PR for any branch
+chmod +x "$stub/rex" "$stub/gh"
 export REX_LOG="$stub/rex.log"
 
 # A main repo with one lane worktree; coords written where lane start puts them.
@@ -84,11 +85,22 @@ stop
 check "AC3: a symlinked coords file is refused" "$(yes_if bash -c '! grep -q "^send " "$1"' _ "$REX_LOG")"
 check "AC3: a refused coords file marks the lane UNDELIVERED" "$(yes_if [ -f "$lane/.lane-signal-undelivered" ])"
 
-new_lane ac3none
+# AC5: a lane started by an older lane.sh (no coords file) falls back to .env.lane, marked legacy
+new_lane ac5
 rm -f "$coords"
 echo "handoff: PR #1 ready for review" > "$lane/.lane-signal"
 stop
-check "AC3: no coords file -> nothing sent, even with coords in .env.lane" "$(yes_if bash -c '! grep -q "^send " "$1"' _ "$REX_LOG")"
+check "AC5: no coords file -> sent to .env.lane's pane with the legacy marker" \
+  "$(yes_if grep -qxF 'send -s evil-ses -b evil-blk Lane #118 (legacy coords, restart this lane) (lane text, not PO): handoff: PR #1 ready for review' "$REX_LOG")"
+check "AC5: lane status shows the legacy lane as LEGACY" \
+  "$(yes_if bash -c '(cd "$1" && PATH="$2:$PATH" bash "$3" status 2>/dev/null) | grep -F "$4" | grep -q $'"'"'\tLEGACY'"'"'' _ "$repo" "$stub" "$SCRIPTS/lane" "$lane")"
+new_lane ac5new
+check "AC5: a lane with a coords file is not LEGACY" \
+  "$(yes_if bash -c '! (cd "$1" && PATH="$2:$PATH" bash "$3" status 2>/dev/null) | grep -F "$4" | grep -q LEGACY' _ "$repo" "$stub" "$SCRIPTS/lane" "$lane")"
+
+# AC6: foreman.md says to restart running lanes after the update
+check "AC6: foreman.md says to restart running lanes with scripts/lane <issue> after updating" \
+  "$(yes_if bash -c 'grep -F "scripts/lane <issue>" "$1" | grep -i "restart running lanes" | grep -qi "coords file"' _ "$ROOT/docs/agents/foreman.md")"
 
 # AC3: lane restart writes the coords file, mode 600, and replaces a planted symlink
 new_lane ac3restart
