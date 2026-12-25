@@ -228,9 +228,12 @@ lane_pr_edit() {
   [[ $# == 2 && ( "$flag" == --title || "$flag" == --body-file ) && -n "$val" ]] ||
     { printf 'usage: scripts/lane pr-edit --title <title> | --body-file <file>\n' >&2; return 2; }
   if [[ "$flag" == --body-file ]]; then
-    top="$(git rev-parse --show-toplevel 2>/dev/null)" && top="$(realpath "$top")" ||
-      { printf 'pr-edit: not inside a git worktree\n' >&2; return 1; }
-    [[ -f "$val" ]] && val="$(realpath "$val")" || { printf 'pr-edit: no such file: %s\n' "$val" >&2; return 1; }
+    if ! top="$(realpath "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)" || [[ -z "$top" ]]; then
+      printf 'pr-edit: not inside a git worktree\n' >&2; return 1
+    fi
+    if [[ ! -f "$val" ]] || ! val="$(realpath "$val")"; then
+      printf 'pr-edit: no such file: %s\n' "$val" >&2; return 1
+    fi
     [[ "$val" == "$top"/* ]] || { printf 'pr-edit: body file must be inside the worktree (%s)\n' "$top" >&2; return 1; }
   fi
   n="$(gh pr view --json number --jq .number 2>/dev/null)"
