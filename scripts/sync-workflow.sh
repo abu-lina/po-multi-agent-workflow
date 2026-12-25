@@ -6,6 +6,7 @@
 #   bash scripts/sync-workflow.sh --ref <tag>   # sync to a given tag, or --ref main
 #   bash scripts/sync-workflow.sh --init        # first-time setup: also copy init-only files
 #   bash scripts/sync-workflow.sh --worktree    # allow syncing a lane worktree (.worktrees/*)
+#   bash scripts/sync-workflow.sh --status      # print "ahead|behind <latest>" and change nothing
 #
 # SYNCED files are overwritten on every run (process improvements propagate).
 # The list is the SYNC_FILES array below; it is the only copy. The synced ref
@@ -77,11 +78,13 @@ INIT_ONLY_FILES=(
 
 INIT=0
 WORKTREE=0
+STATUS=0
 REF=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
     --worktree) WORKTREE=1 ;;
+    --status) STATUS=1 ;;
     --ref) [[ -n "${2:-}" ]] || { echo "--ref needs a tag or main" >&2; exit 1; }; REF="$2"; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -91,9 +94,9 @@ done
 root="$(git rev-parse --show-toplevel)" || { echo "not inside a git repo" >&2; exit 1; }
 [[ "$root" == */.worktrees/* && "$WORKTREE" == 0 ]] && { echo "run sync-workflow.sh from the main checkout, not a worktree (pass --worktree to sync this worktree on purpose)" >&2; exit 1; }
 
-# Validate .workflow-ignore before touching anything.
+# Validate .workflow-ignore before touching anything. --status touches nothing, so it skips this.
 IGNORED=()
-if [[ -f "$root/.workflow-ignore" ]]; then
+if [[ -f "$root/.workflow-ignore" && "$STATUS" == 0 ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
     [[ -z "$line" ]] && continue
@@ -107,7 +110,7 @@ if [[ -f "$root/.workflow-ignore" ]]; then
 fi
 
 # "<commit-sha> <tag>" per release, highest version last. Releases are plain vX.Y.Z
-# tags; annotated tags use the peeled (^{}) commit. Keep in sync with the session-start hook.
+# tags; annotated tags use the peeled (^{}) commit.
 release_tags() {
   awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$/ {
     t = substr($2, 11); peeled = sub(/\^\{\}$/, "", t)
@@ -116,7 +119,16 @@ release_tags() {
   | sort -k1,1n -k2,2n -k3,3n | cut -d' ' -f4,5
 }
 
-refs="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote --tags "$TEMPLATE_URL")" \
+# current, ahead or behind: release tag $1 against release tag $2. The session-start hook uses it via --status.
+compare_release() {
+  [[ "$1" == "$2" ]] && { echo current; return; }
+  [[ "v$(printf '%s\n' "${1#v}" "${2#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" == "$1" ]] && echo ahead || echo behind
+}
+
+# --status runs at session start: give up after 5 s where timeout exists, else on a 5 s stall.
+bound=() stall=10
+[[ "$STATUS" == 1 ]] && { stall=5; command -v timeout >/dev/null 2>&1 && bound=(timeout 5); }
+refs="$(GIT_TERMINAL_PROMPT=0 ${bound[@]+"${bound[@]}"} git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime="$stall" ls-remote --tags "$TEMPLATE_URL")" \
   || { echo "cannot reach template $TEMPLATE_URL; nothing changed" >&2; exit 1; }
 releases="$(release_tags <<<"$refs")"
 
@@ -124,11 +136,19 @@ cur_tag="" cur_sha=""
 { read -r cur_tag cur_sha _ < "$root/.workflow-version"; } 2>/dev/null || true
 [[ "$cur_sha" =~ ^[0-9a-f]{40}$ ]] || cur_sha=""
 
+if [[ "$STATUS" == 1 ]]; then
+  latest="$(tail -n 1 <<<"$releases" | cut -d' ' -f2)"
+  # A main pin is deliberate and anything else non-release has no version to compare: print nothing.
+  [[ "$cur_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -n "$latest" ]] || exit 0
+  state="$(compare_release "$cur_tag" "$latest")"
+  [[ "$state" == current ]] || echo "$state $latest"
+  exit 0
+fi
+
 if [[ -z "$REF" ]]; then
   REF="$(tail -n 1 <<<"$releases" | cut -d' ' -f2)"
   [[ -n "$REF" ]] || { echo "no release tag found in $TEMPLATE_URL; use --ref main" >&2; exit 1; }
-  newest="$(printf '%s\n' "${cur_tag#v}" "${REF#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
-  if [[ "$cur_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$cur_tag" != "$REF" && "v$newest" == "$cur_tag" ]]; then
+  if [[ "$cur_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$(compare_release "$cur_tag" "$REF")" == ahead ]]; then
     echo "consumer $cur_tag is ahead of $REF; use --ref to downgrade. Nothing changed." >&2
     exit 1
   fi

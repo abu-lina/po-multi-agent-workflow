@@ -206,7 +206,7 @@ lane_token() {
   local tok login
   case "${1:-}" in
     "")
-      printf 'Paste the lane bot fine-grained token at the keychain prompt:\n'
+      printf 'Paste the lane bot classic token (only the repo scope, no workflow) at the keychain prompt.\nA fine-grained token works only once the repos move to an organization.\n'
       "$_LANE_SECURITY_BIN" add-generic-password -U -s "$_LANE_KC_SERVICE" -a "${USER:-$(id -un)}" -w ||
         { printf 'could not store the lane bot token\n' >&2; return 1; }
       lane_token --check ;;
@@ -330,12 +330,10 @@ _lane_owned_pids() {
 # The runner leads its own process group (_lane_bg_launch). Kill by group and by tree,
 # since a tool may start its own group: SIGTERM, wait 2 s, then SIGKILL with a fresh tree.
 _lane_bg_stop() {
-  local pid kids="" p i=0
-  if pid="$(_lane_bg_pid "$1")"; then
-    kids="$(_lane_tree "$pid")"
-  else
-    pid="$(_lane_orphan_group "$1")" || return 0
-  fi
+  local pid kids p i=0
+  # First line is the runner or orphan group leader, the rest its tree and group.
+  { read -r pid; kids="$(cat)"; } <<< "$(_lane_owned_pids "$1")"
+  [[ -n "$pid" ]] || return 0
   # shellcheck disable=SC2086 # one PID per word
   kill -TERM -- "-$pid" "$pid" $kids 2>/dev/null
   # shellcheck disable=SC2086

@@ -7,7 +7,7 @@ name: sync workflow
 
 on:
   schedule:
-    - cron: "0 6 * * 1"
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -48,6 +48,9 @@ jobs:
           body="Syncs the workflow files from the template release \`$tag\`."$'\n\n'
           if printf '%s\n' "${files[@]}" | grep -qx '.claude/settings.json'; then
             body+="**\`.claude/settings.json\` changed.** Review the permission and hook changes before merging."$'\n\n'
+          fi
+          if printf '%s\n' "${files[@]}" | grep -qE '^(scripts|\.claude/hooks)/'; then
+            body+="**Scripts or hooks changed** (\`scripts/\`, \`.claude/hooks/\`). They run on your machine; read the diff before merging."$'\n\n'
           fi
           body+="Changed files:"$'\n'
           for f in "${files[@]}"; do body+="- \`$f\`"$'\n'; done

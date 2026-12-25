@@ -38,7 +38,7 @@ Lanes run `gh` and `git push` as a bot with the Write role, so a hijacked lane c
 1. Create a free GitHub account for the bot (done: `noah-yaneel`).
 2. Turn on 2FA for it.
 3. Invite it with the **Write** role to each repo that runs lanes, and accept the invite as the bot. Never Admin or Maintain.
-4. As the bot, create one fine-grained token for just those repos, with Contents, Pull requests and Issues set to read and write.
+4. As the bot, create a **classic** token with only the `repo` scope (no `workflow`). A fine-grained token can't pick another personal account as resource owner, so it can't reach the owner's repos; once the repos move to an organization, a fine-grained token works (Contents, Pull requests and Issues read and write).
 5. Run `scripts/lane token` in the owner's terminal (in your pane the owner types `! scripts/lane token`). `security` asks for the token twice without echo and stores it in the login keychain item `po-lane-bot`. To rotate, run it again with a new token.
 6. Check: `scripts/lane token --check` prints `set, login noah-yaneel` and never the token.
 

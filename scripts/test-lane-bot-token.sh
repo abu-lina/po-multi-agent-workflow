@@ -123,6 +123,10 @@ check "AC1: scripts/lane token exits 0" "$(yes_if [ "$rc" -eq 0 ])"
 check "AC1: the token lands in the keychain item" "$(yes_if grep -qxF -- "$FAKE" "$mock/keychain/$LANE_KEYCHAIN_SERVICE")"
 check "AC1: security prompts for the value itself (bare -w, token never an argument)" \
   "$(yes_if grep -qE '^add-generic-password .*-w$' "$mock/security.log")"
+check "#119 AC5: the scripts/lane token prompt asks for a classic token with only the repo scope" \
+  "$(yes_if grep -qiE 'classic token.*only the .?repo.? scope' <<< "$out")"
+check "#119 AC5: the scripts/lane token prompt says a fine-grained token works once the repos move to an organization" \
+  "$(yes_if grep -qiE 'fine-grained.*organi[sz]ation' <<< "$out")"
 check "AC1: no security argument and no output holds the token" "$(yes_if no_token_in "$mock/security.log" <(printf '%s' "$out"))"
 out="$(lane token --check)"; rc=$?
 check "AC1: --check exits 0 and names the bot login" "$({ [ "$rc" -eq 0 ] && [[ "$out" == *noah-yaneel* ]]; } > /dev/null 2>&1 && echo 1 || echo 0)"
@@ -215,6 +219,11 @@ for step in 'noah-yaneel' '2FA' 'Write' 'fine-grained' 'scripts/lane token' 'scr
 done
 check "AC6: foreman.md setup step order: account, 2FA, invite, token, store, check" \
   "$(yes_if awk '/account/&&!a{a=NR} /2FA/&&!b{b=NR} /[Ii]nvite/&&!c{c=NR} /fine-grained/&&!d{d=NR} /`scripts\/lane token`/&&!e{e=NR} /--check/&&!f{f=NR} END{exit !(a&&a<=b&&b<=c&&c<=d&&d<=e&&e<=f)}' <<< "$setup")"
+
+check "#119 AC5: foreman.md bot setup asks for a classic token with only the repo scope" \
+  "$(yes_if grep -qiE 'classic.*token.*only the .?repo.? scope' <<< "$setup")"
+check "#119 AC5: foreman.md bot setup says a fine-grained token works once the repos move to an organization" \
+  "$(yes_if grep -qiE 'fine-grained.*organi[sz]ation' <<< "$setup")"
 
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
