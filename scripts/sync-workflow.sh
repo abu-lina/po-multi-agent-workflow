@@ -94,9 +94,9 @@ done
 root="$(git rev-parse --show-toplevel)" || { echo "not inside a git repo" >&2; exit 1; }
 [[ "$root" == */.worktrees/* && "$WORKTREE" == 0 ]] && { echo "run sync-workflow.sh from the main checkout, not a worktree (pass --worktree to sync this worktree on purpose)" >&2; exit 1; }
 
-# Validate .workflow-ignore before touching anything.
+# Validate .workflow-ignore before touching anything. --status touches nothing, so it skips this.
 IGNORED=()
-if [[ -f "$root/.workflow-ignore" ]]; then
+if [[ -f "$root/.workflow-ignore" && "$STATUS" == 0 ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
     [[ -z "$line" ]] && continue

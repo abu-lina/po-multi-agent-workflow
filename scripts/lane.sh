@@ -206,7 +206,7 @@ lane_token() {
   local tok login
   case "${1:-}" in
     "")
-      printf 'Paste the lane bot classic token (only the repo scope, no workflow) at the keychain prompt:\n'
+      printf 'Paste the lane bot classic token (only the repo scope, no workflow) at the keychain prompt.\nA fine-grained token works only once the repos move to an organization.\n'
       "$_LANE_SECURITY_BIN" add-generic-password -U -s "$_LANE_KC_SERVICE" -a "${USER:-$(id -un)}" -w ||
         { printf 'could not store the lane bot token\n' >&2; return 1; }
       lane_token --check ;;
