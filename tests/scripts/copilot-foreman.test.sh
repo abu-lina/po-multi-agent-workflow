@@ -258,6 +258,8 @@ check "guard: an input field is scanned like command" \
   "$(denies "$(payload bash '{"command":"echo ok","input":"gh pr merge 1"}')")"
 check "guard: a tool not on the allowlist (write_bash) is denied" \
   "$(denies "$(payload write_bash '{"input":"ls"}')")"
+check "#155: task (subagent) is denied until a live check proves Copilot hooks its calls" \
+  "$(denies "$(payload task '{"prompt":"edit src/a.ts"}')")"
 check "guard: editing scripts/hooks/** is denied" \
   "$(denies "$(payload edit '{"path":"scripts/hooks/copilot-git-guard.sh","old_str":"a","new_str":"b"}')")"
 check "guard: creating in .github/hooks/** is denied" \

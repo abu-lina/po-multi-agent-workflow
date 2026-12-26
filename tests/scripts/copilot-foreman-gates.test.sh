@@ -24,6 +24,9 @@ cp "$ROOT/scripts/hooks/copilot-foreman-gates.sh" "$repo/scripts/hooks/" 2>/dev/
 cp "$ROOT/.github/hooks/copilot.json" "$repo/.github/hooks/"
 echo 'export const a = 1' > "$repo/src/a.ts"
 echo doc > "$repo/docs/agents/x.md"
+ln -s ../../src/a.ts "$repo/docs/agents/code.md"            # a file symlink into product code
+ln -s ../../scripts/hooks "$repo/docs/agents/hooklink"       # a dir symlink into the hooks
+ln -s ../../scripts/hooks/copilot-foreman-gates.sh "$repo/docs/agents/guard.md"
 printf '.worktrees/\n' > "$repo/.gitignore"
 git -C "$repo" add . >/dev/null 2>&1
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m init
@@ -60,10 +63,47 @@ adapter "$repo" "$(cp_payload Edit "$repo" "$(pa "$repo/src/a.ts" '{"old_str":"1
 check "AC1: a tool name in another case (Edit) is still gated" "$(yes_if denied)"
 adapter "$repo" "$(jq -nc --arg c "$repo" '{"cwd":$c,"toolArgs":"{}"}')"
 check "AC1: a payload without a tool name is denied" "$(yes_if denied)"
-adapter "$repo" "$(jq -nc --arg c "$repo" '{"cwd":$c,"tool_name":"Write","tool_input":{"file_path":"src/a.ts"}}')"
-check "AC1: a Claude-shaped payload reaching the Copilot hook is still gated" "$(yes_if denied)"
-adapter "$repo" "$(jq -nc --arg c "$repo" '{"cwd":$c,"tool_name":"Read","tool_input":{"file_path":"src/a.ts"}}')"
-check "AC1: a Claude-shaped Read of src/ reaching the Copilot hook is denied" "$(yes_if denied)"
+adapter "$repo" "$(jq -nc --arg c "$repo" '{"cwd":$c,"tool_name":"Write","tool_input":{"file_path":"docs/agents/x.md"}}')"
+check "AC1: a Claude-shaped payload (no Copilot tool name) reaching the Copilot hook is denied" "$(yes_if denied)"
+
+# Relative paths: Copilot's bash keeps its own cwd between calls, so the payload cwd can't be trusted.
+adapter "$repo" "$(cp_payload bash "$repo" '{"command":"cd src"}')"
+check "AC1 two-call: 'cd src' alone is allowed (no write)" "$(yes_if allowed)"
+adapter "$repo" "$(cp_payload bash "$repo" '{"command":"sed -i.bak s/1/2/ a.ts"}')"
+check "AC1 two-call: then 'sed -i a.ts' (relative, shell cwd unknown) is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload view "$repo" '{"path":"a.ts"}')"
+check "AC1 two-call: then 'view a.ts' (relative) is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload view "$repo" '{"path":"docs/agents/x.md"}')"
+check "AC1: any relative view path is denied, even docs/" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload bash "$repo" '{"command":"echo x > docs/agents/x.md"}')"
+check "AC1: a relative bash write target is denied, even docs/" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload bash "$repo" "$(jq -nc --arg c "echo x > $repo/docs/agents/x.md" '{command: $c}')")"
+check "AC1: an absolute bash write to docs/agents/ is allowed" "$(yes_if allowed)"
+adapter "$repo" "$(cp_payload bash "$repo" "$(jq -nc --arg c "cd $repo/src && sed -i.bak s/1/2/ a.ts" '{command: $c}')")"
+check "AC1: bash 'cd <abs>/src && sed -i a.ts' is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload view "$repo" '{}')"
+check "AC1: view without a path is denied" "$(yes_if denied)"
+OUT="$(cd "$norepo" && CLAUDE_PROJECT_DIR="$repo" bash "$repo/scripts/hooks/copilot-foreman-gates.sh" \
+  <<<"$(cp_payload view "$repo" "$(pa "$repo/src/a.ts")")" 2>/dev/null)"; RC=$?
+check "AC1: the read gate runs from CLAUDE_PROJECT_DIR, not the hook's cwd" "$(yes_if denied)"
+
+# Symlinks and the hook files themselves.
+adapter "$repo" "$(cp_payload view "$repo" "$(pa "$repo/docs/agents/code.md")")"
+check "AC1: view of a file symlink that points into src/ is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload edit "$repo" "$(pa "$repo/docs/agents/guard.md" '{"old_str":"a","new_str":"b"}')")"
+check "AC1: edit through a file symlink into scripts/hooks/ is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload create "$repo" "$(pa "$repo/docs/agents/hooklink/x.sh" '{"file_text":"x"}')")"
+check "AC1: create through a dir symlink into scripts/hooks/ is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload edit "$repo" "$(pa "$repo/scripts/hooks/copilot-foreman-gates.sh" '{"old_str":"a","new_str":"b"}')")"
+check "AC1: edit of scripts/hooks/* is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload create "$repo" "$(pa "$repo/.github/hooks/copilot.json" '{"file_text":"{}"}')")"
+check "AC1: create in .github/hooks/ is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload apply_patch "$repo" '{"input":"*** Begin Patch\n*** Update File: scripts/hooks/copilot-foreman-gates.sh\n@@\n-a\n+b\n*** End Patch"}')"
+check "AC1: apply_patch on scripts/hooks/* is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload apply_patch "$repo" '{"input":"*** Begin Patch\n*** Update File: docs/agents/x.md\n*** Move to: .github/hooks/x.json\n@@\n-a\n+b\n*** End Patch"}')"
+check "AC1: apply_patch moving a file into .github/hooks/ is denied" "$(yes_if denied)"
+adapter "$repo" "$(cp_payload create "$repo" "$(pa "$repo/scripts/new.sh" '{"file_text":"x"}')")"
+check "AC1: create in scripts/ outside hooks/ is still allowed" "$(yes_if allowed)"
 adapter "$repo" "$(cp_payload view "$repo" "$(pa "$repo/docs/agents/x.md")")"
 check "AC1: Copilot view of docs/agents/ is allowed" "$(yes_if allowed)"
 adapter "$repo" "$(cp_payload create "$repo" "$(pa "$repo/src/new.ts" '{"file_text":"x"}')")"
@@ -127,32 +167,18 @@ nocode_write='{
   }
 }
 rc=0'
-nocode_bash='{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "permissionDecision": "deny",
-    "permissionDecisionReason": "FOREMAN GATE: this Bash command writes to src/a.ts (product code, hooks, settings or .worktrees/). The foreman does not write code: open a lane with scripts/lane start <issue> <slug>."
-  }
-}
-rc=0'
-readsrc='{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "permissionDecision": "deny",
-    "permissionDecisionReason": "FOREMAN GATE: You are the foreman (main checkout). Reading implementation source files (src/, app/, components/, lib/, etc.) is not allowed. The foreman coordinates; it never reads product code. To work on an issue: scripts/lane start <issue> <slug>. Permitted reads: AGENTS.md, docs/agents/, docs/ai/, docs/adr/, scripts/, .claude/, reference/."
-  }
-}
-rc=0'
+# Claude's deny form: hookSpecificOutput JSON at exit 0.
+claude_deny() { [[ "$1" == *'"permissionDecision": "deny"'* && "$1" == *$'\n'"rc=0" ]]; }
 check "AC2: Claude Write of src/ -> no-code gate output unchanged" \
   "$(yes_if test "$(claude_gate foreman-no-code-gate.sh "$repo" '{"tool_name":"Write","tool_input":{"file_path":"src/a.ts","content":"x"}}')" == "$nocode_write")"
-check "AC2: Claude Bash write to src/ -> no-code gate output unchanged" \
-  "$(yes_if test "$(claude_gate foreman-no-code-gate.sh "$repo" '{"tool_name":"Bash","tool_input":{"command":"echo x > src/a.ts"}}')" == "$nocode_bash")"
+check "AC2: Claude Bash write to src/ -> Claude deny form, exit 0" \
+  "$(yes_if claude_deny "$(claude_gate foreman-no-code-gate.sh "$repo" '{"tool_name":"Bash","tool_input":{"command":"echo x > src/a.ts"}}')")"
 check "AC2: Claude Write of docs/agents/ -> allowed, no output, exit 0" \
   "$(yes_if test "$(claude_gate foreman-no-code-gate.sh "$repo" '{"tool_name":"Write","tool_input":{"file_path":"docs/agents/x.md","content":"x"}}')" == "rc=0")"
 check "AC2: Claude Write outside a repo -> exit 2, no stdout" \
   "$(yes_if test "$(claude_gate foreman-no-code-gate.sh "$norepo" '{"tool_name":"Write","tool_input":{"file_path":"a.md","content":"x"}}')" == "rc=2")"
-check "AC2: Claude Read of src/ -> read-src gate output unchanged" \
-  "$(yes_if test "$(claude_gate foreman-no-read-src-gate.sh "$repo" '{"tool_name":"Read","tool_input":{"file_path":"src/a.ts"}}')" == "$readsrc")"
+check "AC2: Claude Read of src/ -> Claude deny form, exit 0" \
+  "$(yes_if claude_deny "$(claude_gate foreman-no-read-src-gate.sh "$repo" '{"tool_name":"Read","tool_input":{"file_path":"src/a.ts"}}')")"
 check "AC2: Claude Read of docs/ -> allowed, no output, exit 0" \
   "$(yes_if test "$(claude_gate foreman-no-read-src-gate.sh "$repo" '{"tool_name":"Read","tool_input":{"file_path":"docs/x.md"}}')" == "rc=0")"
 check "AC2: .claude/settings.json does not wire the Copilot adapter" \
