@@ -536,7 +536,7 @@ warned "AC6 ui no jq" "UI-TASTE GATE"
 cp_gate
 run "$tmpd/g/ui-taste-gate.sh" "$main" "$(obj file_path lane-brief.md)"; warned "AC6 ui lib missing" "UI-TASTE GATE"
 OUT="$(cd "$tmpd/norepo" && bash -c "$(hook_cmd ui-taste-gate.sh)" <<<"$(obj file_path lane-brief.md)" 2>&1)"; RC=$?
-warned "AC6 settings ui hook outside a repo" "UI-TASTE GATE"
+closed "AC6 settings ui hook outside a repo" "HOOK GUARD" # #137: the settings wrapper fails closed
 run "$uitaste" "$main" "$(tj Edit file_path "$main/docs/lane-brief-1.md")"; deny_reason "AC6 ui Edit lane-brief" "$UD"
 matcher_of() { jq -r --arg h "$1" '[.hooks.PreToolUse[] | select(any(.hooks[]; .command | contains($h))) | .matcher][0] // ""' "$settings"; }
 has_tools() { # name hook tools...
