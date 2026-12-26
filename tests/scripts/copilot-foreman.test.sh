@@ -262,6 +262,10 @@ check "#155: task (subagent) is denied until a live check proves Copilot hooks i
   "$(denies "$(payload task '{"prompt":"edit src/a.ts"}')")"
 check "#162 AC1: the skill tool is allowed (it only loads instructions)" \
   "$(allows "$(payload skill '{"skill":"mattpocock-skills:writing-for-agents"}')")"
+check "#162 AC1: a skill call whose arguments name scripts/hooks is allowed (it writes nothing)" \
+  "$(allows "$(payload skill '{"skill":"x","args":"review scripts/hooks/copilot-git-guard.sh"}')")"
+check "#162 AC3: foreman.md says skills are available and task stays denied until a live check" \
+  "$(yes_if bash -c 'grep -q "Skills are available" "$1" && grep -q "\`task\` tool (subagents) stays denied until a live check" "$1"' _ "$ROOT/docs/agents/foreman.md")"
 check "#162 AC2: an unknown tool is still denied" \
   "$(denies "$(payload made_up_tool '{"x":"y"}')")"
 check "guard: editing scripts/hooks/** is denied" \
