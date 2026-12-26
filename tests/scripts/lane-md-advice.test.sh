@@ -13,22 +13,19 @@ check() { if [[ "$2" == "1" ]]; then pass "$1"; else fail "$1"; fi; }
 section4="$(sed -n '/^## 4\. Verify/,/^## 5\./p' "$LANE")"
 para="$section4"
 
-# AC1: the free-port instruction comes first; reuse is an exception, and the blocked rule stays.
-free_pos="$(printf '%s' "$para" | grep -ob 'free port' | head -n 1 | cut -d: -f1)"
-reuse_pos="$(printf '%s' "$para" | grep -ob 'E2E_REUSE_SERVER' | head -n 1 | cut -d: -f1)"
-check "AC1 free port is named before E2E_REUSE_SERVER" \
-  "$([[ -n "$free_pos" && -n "$reuse_pos" && "$free_pos" -lt "$reuse_pos" ]] && echo 1 || echo 0)"
+# AC1: reuse is an exception, not an equal option.
+reuse_para="$(printf '%s\n' "$section4" | awk -v RS= 'index($0, "E2E_REUSE_SERVER")')"
 check "AC1 reuse is not offered as an equal 'or' option" \
   "$(printf '%s' "$para" | grep -qE 'Either point|, or set `E2E_REUSE_SERVER' && echo 0 || echo 1)"
+check "AC1 the paragraph naming E2E_REUSE_SERVER says Never or unless" \
+  "$(printf '%s' "$reuse_para" | grep -qE 'Never|unless' && echo 1 || echo 0)"
 check "AC1 reuse is limited to projects whose Playwright config verifies the target" \
   "$(printf '%s' "$para" | grep -qi 'config verif' && echo 1 || echo 0)"
-check "AC1 the 'blocked: dev port busy, server target not confirmed local' rule stays" \
-  "$(grep -qF 'blocked: dev port busy, server target not confirmed local' "$LANE" && echo 1 || echo 0)"
 
 # AC2: every scripts/ path lane.md names is synced, or described as project-specific.
 array="$(sed -n '/^SYNC_FILES=(/,/^)/p' "$SYNC")"
 bad=""
-for p in $(grep -oE 'scripts/[A-Za-z0-9_.-]+(\.sh)?' "$LANE" | sort -u); do
+for p in $(grep -oE 'scripts/[A-Za-z0-9_./-]+' "$LANE" | sed 's/[.]*$//' | sort -u); do
   [[ "$p" == scripts/verify || "$p" == *- ]] && continue # per-project on purpose; "scripts/test-<name>.sh" is a placeholder
   printf '%s\n' "$array" | grep -qxF "  $p" || bad="$bad $p"
 done

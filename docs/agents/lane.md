@@ -65,9 +65,9 @@ bash scripts/verify
 
 If you need the dev server, export `PORT` from `.env.lane` first: `set -a; source .env.lane; set +a`. Never use port 3000 directly.
 
-If your own `PORT=<n> npm run dev` is on the port `PLAYWRIGHT_BASE_URL` points at, `npx playwright test` fails loudly with "is already used". Point `PLAYWRIGHT_BASE_URL` at a free port so Playwright starts its own server against the local Supabase. That is the default; use it.
+If your own `PORT=<n> npm run dev` is on the port `PLAYWRIGHT_BASE_URL` points at, `npx playwright test` may fail with "is already used", or may reuse that server silently. It depends on the project's config: Playwright's default `reuseExistingServer` reuses a busy port without a word. Before `npx playwright test`, check that nothing listens on the port in `PLAYWRIGHT_BASE_URL`. Point `PLAYWRIGHT_BASE_URL` at a free port so Playwright starts its own server against the local Supabase. That is the default; use it.
 
-Never reuse a running dev server with `E2E_REUSE_SERVER=1` unless your project's Playwright config verifies the reused server's target (it refuses a server that isn't on a local Supabase). Without that check Playwright doesn't know which database a reused server talks to, and a server started with a UAT or production config (such as `dev:uat`) would run the specs against that backend and can write test data there. If you can't confirm the server targets the local database, stop the lane with `blocked: dev port busy, server target not confirmed local`.
+Never reuse a running dev server with `E2E_REUSE_SERVER=1` unless the project's Playwright config verifies the reused server's target (it refuses a server that isn't on the local database, a local Supabase) and did so before your lane started. A check you add in this lane doesn't count. Without that check Playwright doesn't know which database a reused server talks to, and a server started with a UAT or production config (such as `dev:uat`) would run the specs against that backend and can write test data there. If no free port works and the config doesn't verify the target, stop the lane with `blocked: dev port busy, server target not confirmed local`.
 
 ## 5. Push and PR
 
