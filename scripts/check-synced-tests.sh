@@ -3,13 +3,16 @@
 # scripts/verify (#148). Test files: *.test.sh and scripts/test-*.sh. Usage: check-synced-tests.sh [root]
 set -euo pipefail
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+[[ -f "$root/scripts/verify" ]] || { echo "check-synced-tests: no $root/scripts/verify" >&2; exit 1; }
 
 # Parse the array, don't source the script: it runs a sync when executed.
-files="$(sed -n '/^SYNC_FILES=(/,/^)/p' "$root/scripts/sync-workflow.sh" | sed -n 's/^  \([^ #][^ ]*\)$/\1/p')"
+files="$(sed -n '/^SYNC_FILES=(/,/^)/{/^SYNC_FILES=(/d;/^)/d;p;}' "$root/scripts/sync-workflow.sh")"
 [[ -n "$files" ]] || { echo "check-synced-tests: no SYNC_FILES array in $root/scripts/sync-workflow.sh" >&2; exit 1; }
 
 missing=""
 while IFS= read -r f; do
+  # Any indent, quotes or trailing comment: an entry in an odd form must not slip past.
+  f="${f%%#*}"; f="${f//[[:space:]\"\']/}"
   [[ "$f" == *.test.sh || "$f" == scripts/test-*.sh ]] || continue
   grep -qxF "bash $f" "$root/scripts/verify" || missing="$missing $f"
 done <<<"$files"

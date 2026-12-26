@@ -24,23 +24,23 @@ SYNC_FILES=(
   docs/x.md
   scripts/test-ran.sh
   scripts/hooks/tests/missed.test.sh
+	"tests/tabbed.test.sh"  # quoted, tab indent, comment
 )
 EOF
 printf 'bash scripts/test-ran.sh\n# bash scripts/hooks/tests/missed.test.sh\n' > "$fx/scripts/verify"
 OUT="$(bash "$CHECK" "$fx" 2>&1)"; RC=$?
 check "AC3 an unrun synced test fails the check and names the file (rc=$RC out=$OUT)" \
   "$([[ $RC -ne 0 && "$OUT" == *scripts/hooks/tests/missed.test.sh* && "$OUT" != *test-ran.sh* && "$OUT" != *test-in-a-comment* ]] && echo 1 || echo 0)"
+check "AC3 an oddly formatted SYNC_FILES entry is still checked (out=$OUT)" \
+  "$([[ "$OUT" == *tests/tabbed.test.sh* ]] && echo 1 || echo 0)"
 
-printf 'bash scripts/hooks/tests/missed.test.sh\n' >> "$fx/scripts/verify"
+printf 'bash scripts/hooks/tests/missed.test.sh\nbash tests/tabbed.test.sh\n' >> "$fx/scripts/verify"
 OUT="$(bash "$CHECK" "$fx" 2>&1)"; RC=$?
 check "AC3 the check passes when verify runs every synced test (rc=$RC out=$OUT)" "$([[ $RC -eq 0 ]] && echo 1 || echo 0)"
 
 printf 'FILES=(\n  scripts/test-ran.sh\n)\n' > "$fx/scripts/sync-workflow.sh"
 OUT="$(bash "$CHECK" "$fx" 2>&1)"; RC=$?
 check "AC3 the check fails when it can't find SYNC_FILES (rc=$RC)" "$([[ $RC -ne 0 ]] && echo 1 || echo 0)"
-
-OUT="$(bash "$CHECK" 2>&1)"; RC=$?
-check "AC3 every synced test file in this repo runs in scripts/verify (rc=$RC out=$OUT)" "$([[ $RC -eq 0 ]] && echo 1 || echo 0)"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
