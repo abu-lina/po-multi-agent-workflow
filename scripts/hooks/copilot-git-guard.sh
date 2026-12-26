@@ -26,9 +26,9 @@ tool="$(jq -r '.tool_name // .toolName // empty' <<<"$input" 2>/dev/null | lower
 cmd="$(jq -r '(.tool_input // (.toolArgs | if type == "string" then (fromjson? // {}) else . end))
   | if type == "object" then [.command, .input] | map(strings) | join("\n") else "" end' <<<"$input" 2>/dev/null | lower)" ||
   deny "a payload the hook could not read"
-# Every argument as text, for the protected-path scan.
-args="$(jq -r '(.tool_input // .toolArgs // "") | if type == "string" then . else tojson end' <<<"$input" 2>/dev/null | lower)" ||
-  deny "a payload the hook could not read"
+# Every argument as text, for the protected-path scan; scripts//hooks and scripts/./hooks become scripts/hooks.
+args="$(jq -r '(.tool_input // .toolArgs // "") | if type == "string" then . else tojson end' <<<"$input" 2>/dev/null |
+  lower | sed -e 's#//*#/#g' -e ':a' -e 's#/\./#/#' -e 'ta')" || deny "a payload the hook could not read"
 
 # Copilot tools not listed here are denied (e.g. write_bash). Claude payloads carry tool_name instead.
 if jq -e 'has("toolName")' <<<"$input" >/dev/null 2>&1; then
@@ -42,7 +42,8 @@ fi
 [[ -z "$cmd" && "$tool" =~ ^(bash|shell|powershell)$ ]] && deny "a shell call the hook could not read"
 
 # Hooks, Copilot config and git config: any tool that can write or run commands stays out.
-protected='(scripts/hooks/|\.github/hooks/|\.github/copilot/|\.claude/hooks/|\.claude/settings|(^|[^a-z0-9_.-])\.git(/|\\|"|$|[[:space:]]))'
+# No trailing slash: rm -rf scripts/hooks and ln -s scripts/hooks h count too.
+protected='(scripts/hooks|\.github/hooks|\.github/copilot|\.claude/hooks|\.claude/settings|(^|[^a-z0-9_.-])\.git([^a-z0-9_-]|$))'
 case "$tool" in
   view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch) ;;
   *) [[ "$args" =~ $protected ]] && deny "touching ${BASH_REMATCH[1]} with $tool" ;;
@@ -51,20 +52,22 @@ esac
 # One simple command per line. Quotes, backslashes, $ and brace-expansion chars are dropped so
 # bash -c "git push -f", $'--force' and {-f,} are seen as plain words.
 segs="$(printf '%s\n' "$cmd" | tr -d "\"'\\\\\$}{," | tr ';&|()`' '[\n*]')"
+# GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_PARAMETERS and GIT_CONFIG_GLOBAL can define aliases.
+[[ "$cmd" == *git_config_* ]] && deny "GIT_CONFIG_* variables"
 
 check_push() { # words after "push"; git takes unique prefixes, so --forc, --mirr and --dele count
   local w
   for w in "$@"; do
     case "$w" in
-      --force-with-lease* | --force-if-includes) ;;
-      --f* | --mi* | --d* | +*) deny "git push $w" ;;
+      --force-with-lease* | --force-if-includes | --follow-tags | --dry-run) ;;
+      --f* | --mi* | --d* | +* | :*) deny "git push $w" ;; # :branch deletes it
       --*) ;;
       -*[fd]*) deny "git push $w" ;;
     esac
   done
 }
-check_cfg() { # a config value can carry a push refspec or alias a forbidden command
-  case "$1" in alias.* | remote.*.push* | remote.*.mirror*) deny "git config $1" ;; esac
+check_cfg() { # a config value can carry a push refspec, alias a forbidden command or include a file that does
+  case "$1" in alias.* | remote.*.push* | remote.*.mirror* | include.* | includeif.*) deny "git config $1" ;; esac
 }
 
 while IFS= read -r seg; do

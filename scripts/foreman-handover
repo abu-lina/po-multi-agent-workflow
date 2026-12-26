@@ -185,25 +185,27 @@ verify_new() {
     # Copilot shows the first message it was started with; a failed start never prints it.
     if [[ "$AGENT" == copilot ]]; then
       [[ "$screen" == *"You are the foreman"* ]] && return 0
-      sleep "$delay"
-      i=$((i + 1))
-      continue
-    fi
-    if [[ "$screen" == *"trust this folder"* ]]; then
+      if [[ "$screen" == *"command not found"* || "$screen" == *"foreman: "* ]]; then
+        printf 'copilot did not start (see the pane)\n'
+        return 1
+      fi
+    elif [[ "$screen" == *"trust this folder"* ]]; then
       printf 'claude is showing the folder-trust dialog for %s; trust it once by hand, then run the start command below\n' "$root"
       return 2
     fi
-    if awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$screen"; then
+    if [[ "$AGENT" == claude ]] &&
+      awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$screen"; then
       return 0
     fi
     sleep "$delay"
     i=$((i + 1))
   done
-  printf 'no claude input prompt after %s tries; a claude that did start is left running\n' "$tries"
+  printf 'no %s input prompt after %s tries; a %s that did start is left running\n' "$AGENT" "$tries" "$AGENT"
   return 1
 }
 
 # The claude process running this script: the nearest ancestor named claude (or node running claude).
+# For a Copilot foreman ($AGENT=copilot) the same walk finds copilot.
 claude_pid() {
   local p="$$"
   if [[ -n "${FOREMAN_CLAUDE_PID:-}" ]]; then
@@ -317,8 +319,9 @@ cmd_restart() {
   # shellcheck disable=SC2016 # $(cat ...) is literal text for the pane's shell to run
   start="$(printf 'cd %q && claude "$(cat %q)"' "$root" "$file")"
   if [[ "$AGENT" == copilot ]]; then
-    start="$(printf 'cd %q && bash scripts/foreman start --agent copilot --model %q --prompt-file %q' \
-      "$root" "${FOREMAN_MODEL:-gpt-6.3-astra}" "$file")"
+    # No FOREMAN_MODEL: scripts/foreman picks its default.
+    start="$(printf 'cd %q && bash scripts/foreman start --agent copilot%s --prompt-file %q' \
+      "$root" "${FOREMAN_MODEL:+ --model $(printf '%q' "$FOREMAN_MODEL")}" "$file")"
   fi
 
   # Let the Bash tool call that ran "run" finish first.
