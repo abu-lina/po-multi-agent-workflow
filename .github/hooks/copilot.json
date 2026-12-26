@@ -6,6 +6,11 @@
         "type": "command",
         "bash": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/scripts/hooks/copilot-git-guard.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"COPILOT GUARD: hook script not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing)\"}'; exit 2; fi",
         "timeoutSec": 10
+      },
+      {
+        "type": "command",
+        "bash": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/scripts/hooks/copilot-foreman-gates.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo '{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"FOREMAN GATE: hook script not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing)\"}'; exit 2; fi",
+        "timeoutSec": 10
       }
     ],
     "agentStop": [

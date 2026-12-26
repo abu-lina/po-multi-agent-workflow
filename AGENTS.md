@@ -11,6 +11,7 @@ Foreman + crew. One GitHub issue = one worktree = one agent = one PR. Parallel w
 - Review roles and ranking: `docs/agents/review.md`. CI and review response: `docs/agents/pr-loop.md`. Why things are this way: `docs/agents/setup-decisions.md`.
 
 - Lane agents are Claude Code only. Copilot CLI is an advisor. Only the foreman starts one, after PO approval: `docs/agents/advisor.md`.
+- Exception: if you are Copilot CLI started with `scripts/foreman start --agent copilot` (`FOREMAN_AGENT=copilot`), you are the Copilot foreman, not an advisor. Do foreman work and follow `docs/agents/foreman.md`, including its "Copilot foreman" section.
 
 If none of these apply (an ad-hoc session in the main checkout), you still follow every rule below.
 
