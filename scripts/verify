@@ -56,3 +56,6 @@ bash tests/scripts/lane-signal-notify.test.sh
 bash tests/scripts/shellcheck-lint.test.sh
 bash tests/scripts/lane-gnu-sed.test.sh
 bash tests/scripts/hook-commands-cwd.test.sh
+bash tests/scripts/synced-tests-in-verify.test.sh
+bash scripts/hooks/tests/tool-paths-gates.test.sh
+bash scripts/check-synced-tests.sh
