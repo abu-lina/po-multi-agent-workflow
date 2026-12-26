@@ -39,7 +39,7 @@ cat > "$bin/copilot" <<'STUB'
 #!/usr/bin/env bash
 f="$(mktemp "$LOG_DIR/copilot.XXXXXX")"
 { echo "cwd=$PWD"; echo "agent=${FOREMAN_AGENT:-}"; echo "model_env=${FOREMAN_MODEL:-}"
-  echo "gh_token=${GH_TOKEN:-}"; echo "git_config_count=${GIT_CONFIG_COUNT:-}"
+  echo "gh_token=${GH_TOKEN:-}"; echo "git_config_count=${GIT_CONFIG_COUNT:-}"; echo "project_dir=${CLAUDE_PROJECT_DIR:-}"
   [[ -f bundle.md ]] && echo "bundle=yes"; printf 'arg=%s\n' "$@"; } > "$f"
 # COPILOT_HANG=1: a reviewer that never returns.
 [[ -n "${COPILOT_HANG:-}" ]] && sleep 30
@@ -89,6 +89,10 @@ check "AC1: default model is gpt-6.3-astra" "$(yes_if grep -qx 'arg=gpt-6.3-astr
 check "AC1: the Copilot foreman knows it is Copilot (FOREMAN_AGENT=copilot)" "$(yes_if grep -qx 'agent=copilot' <<<"$c")"
 check "AC1: no GitHub MCP tools in the foreman session (--disable-builtin-mcps)" \
   "$(yes_if grep -qx 'arg=--disable-builtin-mcps' <<<"$c")"
+rm -f "$log"/copilot.*
+CLAUDE_PROJECT_DIR="$lane" run "$lane" start --agent copilot > /dev/null
+check "#155: the Copilot foreman's hooks find the main checkout, not an inherited lane (CLAUDE_PROJECT_DIR)" \
+  "$(yes_if grep -qxF "project_dir=$repo" <<<"$(copilot_logs)")"
 rm -f "$log"/copilot.*
 run "$repo" start --agent copilot --model gpt-x.1 > /dev/null
 c="$(copilot_logs)"
@@ -141,7 +145,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
 52758cb034b0d77a98862e239b943ad72d83e691 .claude/settings.json
-8b10410d68452ae5b915ee5e5c76a69f51cea90d docs/agents/foreman.md
+8f5e61bf50f930e2884e8d9761d3a02d73db9b6b docs/agents/foreman.md
 PINS
 )"
 now="$(cd "$ROOT" && git ls-files .claude/settings.json .claude/hooks docs/agents/foreman.md | LC_ALL=C sort |
