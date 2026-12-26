@@ -42,8 +42,9 @@ fi
 [[ -z "$cmd" && "$tool" =~ ^(bash|shell|powershell)$ ]] && deny "a shell call the hook could not read"
 
 # Hooks, Copilot config and git config: any tool that can write or run commands stays out.
-# No trailing slash: rm -rf scripts/hooks and ln -s scripts/hooks h count too.
-protected='(scripts/hooks|\.github/hooks|\.github/copilot|\.claude/hooks|\.claude/settings|(^|[^a-z0-9_.-])\.git([^a-z0-9_-]|$))'
+# No trailing slash: rm -rf scripts/hooks and ln -s scripts/hooks h count too. The bare word hooks
+# catches cd scripts && rm hooks/x; git-dir and git-common-dir catch $(git rev-parse --git-common-dir)/config.
+protected='(scripts/hooks|\.github/hooks|\.github/copilot|\.claude/hooks|\.claude/settings|\.gitconfig|git-dir|git-common-dir|(^|[^a-z0-9_.-])hooks([^a-z0-9_-]|$)|(^|[^a-z0-9_.-])\.git([^a-z0-9_-]|$))'
 case "$tool" in
   view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch) ;;
   *) [[ "$args" =~ $protected ]] && deny "touching ${BASH_REMATCH[1]} with $tool" ;;
@@ -54,6 +55,12 @@ esac
 segs="$(printf '%s\n' "$cmd" | tr -d "\"'\\\\\$}{," | tr ';&|()`' '[\n*]')"
 # GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_PARAMETERS and GIT_CONFIG_GLOBAL can define aliases.
 [[ "$cmd" == *git_config_* ]] && deny "GIT_CONFIG_* variables"
+# The segment split above cuts $(...), backticks and pipes off the git/gh words, so arguments built
+# that way (git push x $(echo --force), echo -f | xargs git push) are never seen. Deny the forms.
+word_re='(^|[^a-z0-9_.-])(git|gh)([^a-z0-9_-]|$)'
+if [[ "$cmd" =~ $word_re ]] && [[ "$cmd" == *\$\(* || "$cmd" == *\`* || "$cmd" =~ (^|[^a-z0-9_-])xargs([^a-z0-9_-]|$) ]]; then
+  deny 'command substitution or xargs next to git/gh'
+fi
 
 check_push() { # words after "push"; git takes unique prefixes, so --forc, --mirr and --dele count
   local w
@@ -105,11 +112,19 @@ while IFS= read -r seg; do
           alias)
             [[ "${words[$((j + 1))]:-}" =~ ^(set|import)$ ]] && deny "gh alias ${words[$((j + 1))]}" ;;
           api)
+            # The whole command: a GraphQL query's ( splits the mutation name into another segment.
+            [[ "$cmd" == *mergepullrequest* || "$cmd" == *enablepullrequestautomerge* ]] && deny "gh api with a merge mutation"
             for w in "${words[@]:$j}"; do
               case "$w" in
                 */merge | */merge\?* | */merges | */merges\?* | *mergepullrequest* | *enablepullrequestautomerge*) deny "gh api $w" ;;
               esac
-            done ;;
+            done
+            # A query from a file (-F query=@x, --input x) can't be scanned.
+            if [[ "${words[$((j + 1))]:-}" == graphql ]]; then
+              for w in "${words[@]:$j}"; do
+                case "$w" in --input* | *=@* | @*) deny "gh api graphql $w (query from a file)" ;; esac
+              done
+            fi ;;
         esac ;;
     esac
   done

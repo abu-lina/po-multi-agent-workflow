@@ -567,16 +567,18 @@ teardown
 
 setup
 mkdir -p "$repo/scripts"
-cp "$ROOT/scripts/foreman" "$repo/scripts/" 2>/dev/null
+cp "$ROOT/scripts/foreman" "$ROOT/scripts/lane.sh" "$repo/scripts/" 2>/dev/null
 cat > "$bin/copilot" <<'EOF'
 #!/usr/bin/env bash
 pwd -P > "$MOCK_DIR/copilot_cwd"
 printf '%s\n' "$@" > "$MOCK_DIR/copilot_args"
 EOF
-chmod +x "$bin/copilot"
-export FOREMAN_AGENT=copilot FOREMAN_MODEL=gpt-x.1
+# The Copilot foreman starts on the lane bot token: a stub keychain that has one.
+printf '#!/usr/bin/env bash\n[[ " $* " == *" -w "* ]] && echo ghp_bot123\nexit 0\n' > "$bin/security"
+chmod +x "$bin/copilot" "$bin/security"
+export FOREMAN_AGENT=copilot FOREMAN_MODEL=gpt-x.1 LANE_TEST_MODE=1 LANE_SECURITY_BIN="$bin/security"
 MOCK_SCREEN=copilot run_script run > /dev/null
-unset FOREMAN_AGENT FOREMAN_MODEL
+unset FOREMAN_AGENT FOREMAN_MODEL LANE_TEST_MODE LANE_SECURITY_BIN
 check "#152 AC5: Copilot handover posts the handover comment" "$(yes_if test -s "$mock/comment_body")"
 check "#152 AC5: the new session is started with scripts/foreman start --agent copilot --model gpt-x.1" \
   "$(yes_if grep -q 'scripts/foreman start --agent copilot --model gpt-x.1' "$mock/rex.log")"
