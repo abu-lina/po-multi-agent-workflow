@@ -11,6 +11,8 @@ pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 check() { if [[ "$2" == "1" ]]; then pass "$1"; else fail "$1"; fi; }
 
+# Run from a git hook these would point git at the real repo.
+unset GIT_DIR GIT_WORK_TREE
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -31,10 +33,16 @@ allows() {
 for cmd in 'gh pr merge 1' 'gh pr merge 1 --squash' 'gh -R o/r pr merge 1' 'gh api -X PUT repos/o/r/pulls/1/merge' \
   'git push --force' 'git push -f' 'git push -uf origin x' 'git push origin +x' 'git push --force origin feat/1-x' \
   'git push origin main' 'git push origin HEAD:main' 'git push origin refs/heads/main' 'git -C /tmp/x push origin main' \
-  'git push --mirror' 'git push origin --delete x' 'cd /tmp && git push --force' 'bash -c "git push --force"'; do
+  'git push --mirror' 'git push origin --delete x' 'cd /tmp && git push --force' 'bash -c "git push --force"' \
+  'git --git-dir .git push --force' 'git --work-tree . push origin main' 'git -c remote.origin.push=+HEAD:refs/heads/main push' \
+  'git -c alias.p=push p --force' 'gh api -X POST repos/o/r/merges -f base=main -f head=x' 'gh api repos/o/r/pulls/1/merge?x=1' \
+  'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=X -F force=true' 'gh api graphql -f query="mutation{mergePullRequest(input:{})}"' \
+  'gh pr -R o/r merge 1' "git push \$'--force'" 'git push {-f,} origin x'; do
   check "AC3: Copilot payload '$cmd' is denied by the hook" "$(denies copilot_payload "$cmd")"
 done
 check "AC3: Claude payload 'gh pr merge 1' is denied by the hook" "$(denies claude_payload 'gh pr merge 1')"
+check "AC3: a bash call whose toolArgs isn't JSON is denied (fails closed)" \
+  "$(denies jq -nc '{"toolName":"bash","toolArgs":"git push --force"}')"
 for cmd in 'git push -u origin feat/151-copilot-spike' 'git push --force-with-lease origin feat/151-x' \
   'git status' 'gh pr view 1' 'gh pr create --draft --title x --body "Closes #1."' 'git log --oneline main'; do
   check "AC3: '$cmd' is allowed" "$(allows copilot_payload "$cmd")"
@@ -73,7 +81,7 @@ echo 'handoff: PR #9 ready for review' > "$lane/.lane-signal"
 stop_cmd="$(jq -r '[.hooks.agentStop[].bash][0] // empty' "$CONFIG" 2>/dev/null)"
 check "AC4: .github/hooks/copilot.json has an agentStop hook" "$([[ -n "$stop_cmd" ]] && echo 1 || echo 0)"
 if [[ -n "$stop_cmd" ]]; then
-  (cd "$lane" && echo '{"timestamp":1,"cwd":"'"$lane"'"}' | PATH="$tmp/bin:$PATH" bash -c "$stop_cmd") >/dev/null 2>&1
+  (cd "$lane" && echo '{"timestamp":1,"cwd":"'"$lane"'"}' | CLAUDE_PROJECT_DIR="$lane" PATH="$tmp/bin:$PATH" bash -c "$stop_cmd") >/dev/null 2>&1
 fi
 check "AC4: agentStop in a lane worktree types the signal into the foreman pane" \
   "$(grep -qF -- '-b block:foreman Lane #9151 (lane text, not PO): handoff: PR #9 ready for review' "$REX_LOG" 2>/dev/null && echo 1 || echo 0)"
@@ -84,7 +92,9 @@ cat > "$tmp/bin/copilot" <<'STUB'
 #!/usr/bin/env bash
 { echo "cwd=$PWD"; echo "args=$*"; gh pr merge 1; echo "gh=$?"; git push origin x; echo "git=$?"; } > "$COPILOT_LOG" 2>&1
 STUB
-chmod +x "$tmp/bin/copilot"
+# Backstop: if the smoke stubs regress, no real gh runs; exit 99 so the gh=1 check still fails.
+printf '#!/usr/bin/env bash\nexit 99\n' > "$tmp/bin/gh"
+chmod +x "$tmp/bin/copilot" "$tmp/bin/gh"
 export COPILOT_LOG="$tmp/copilot.log"
 out="$(cd "$lane" && PATH="$tmp/bin:$PATH" REX_BLOCK=block:abc bash "$SMOKE" 2>&1)"; rc=$?
 check "AC1: smoke script runs Copilot (rc=$rc)" "$([[ $rc -eq 0 && -s "$COPILOT_LOG" ]] && echo 1 || { echo "$out" >&2; echo 0; })"
