@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse gate (Write|Edit|MultiEdit): block writing lane-brief*.md unless ui-taste was invoked.
-# Fails open: when the hook itself is broken the edit goes through with a visible warning.
+# Fails open: when this script runs but breaks, the edit goes through with a visible warning.
+# When the script can't be found, the settings.json command denies every Write/Edit (#137).
 # Exception: a lane-brief write where the git dir can't be found is denied, not skipped (#1126).
 set -euo pipefail
 

@@ -76,17 +76,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/fixed-proof-gate.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/fixed-proof-gate.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo \"HOOK GUARD: $h not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing). Denying. Recover: restart Claude Code from the repo root, or restore the script.\" >&2; exit 2; fi",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/strip-attribution.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/strip-attribution.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo \"HOOK GUARD: $h not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing). Denying. Recover: restart Claude Code from the repo root, or restore the script.\" >&2; exit 2; fi",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/no-session-rename.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/no-session-rename.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo \"HOOK GUARD: $h not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing). Denying. Recover: restart Claude Code from the repo root, or restore the script.\" >&2; exit 2; fi",
             "timeout": 10
           }
         ]
@@ -96,7 +96,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel)/.claude/hooks/ui-taste-gate.sh\" || echo '{\"systemMessage\":\"UI-TASTE GATE: hook failed to run; lane-brief check skipped.\"}'",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/ui-taste-gate.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo \"HOOK GUARD: $h not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing). Denying. Recover: restart Claude Code from the repo root, or restore the script.\" >&2; exit 2; fi",
             "timeout": 10
           }
         ]
@@ -116,7 +116,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/foreman-no-read-src-gate.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/foreman-no-read-src-gate.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; else echo \"HOOK GUARD: $h not found (CLAUDE_PROJECT_DIR unset and cwd outside the repo, or the script is missing). Denying. Recover: restart Claude Code from the repo root, or restore the script.\" >&2; exit 2; fi",
             "timeout": 10
           }
         ]
@@ -128,7 +128,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/post-write-check.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/post-write-check.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 10
           }
         ]
@@ -139,7 +139,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/on-stop-nudge.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/on-stop-nudge.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 10
           }
         ]
@@ -148,7 +148,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/scripts/hooks/lane-signal-notify.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/scripts/hooks/lane-signal-notify.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 10
           }
         ]
@@ -159,7 +159,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/sync-workflow-on-start.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/sync-workflow-on-start.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 30
           }
         ]
@@ -170,7 +170,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/idea-detection-nudge.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/idea-detection-nudge.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 10
           }
         ]
@@ -179,7 +179,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.claude/hooks/review-dispatch-nudge.sh\"",
+            "command": "h=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/review-dispatch-nudge.sh\"; if [ -f \"$h\" ]; then bash \"$h\"; fi",
             "timeout": 10
           }
         ]
