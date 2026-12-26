@@ -104,6 +104,8 @@ case "$1" in
       glyph-in-text) printf 'Next issues: #33 ❯ fake prompt\n❯\n' ;;
       shell) printf 'bash: claude: command not found\n$ \n' ;;
       slow) printf ' Loading...\n' ;;
+      # #152: Copilot shows the first message it was started with.
+      copilot) printf ' You are the foreman; follow docs/agents/foreman.md. Below is the previous\n' ;;
     esac ;;
   *) exit 0 ;;
 esac
@@ -558,6 +560,33 @@ printf '[{"number":7,"createdAt":"2026-13-45T99:99:99Z","comments":[]}]' > "$moc
 run_split run; rc=$?
 check "#53 AC3: touch on the temp file fails -> run fails and the temp file is removed" \
   "$(yes_if bash -c '[[ "$1" -ne 0 && "$2" -eq 0 ]] && grep -qi collect "$3"' _ "$rc" "$(tmp_count)" "$T/err")"
+teardown
+
+# ------------------------------------------------------------------
+# #152 AC5: a Copilot foreman's handover starts Copilot again (scripts/foreman start sets FOREMAN_AGENT)
+
+setup
+mkdir -p "$repo/scripts"
+cp "$ROOT/scripts/foreman" "$repo/scripts/" 2>/dev/null
+cat > "$bin/copilot" <<'EOF'
+#!/usr/bin/env bash
+pwd -P > "$MOCK_DIR/copilot_cwd"
+printf '%s\n' "$@" > "$MOCK_DIR/copilot_args"
+EOF
+chmod +x "$bin/copilot"
+export FOREMAN_AGENT=copilot FOREMAN_MODEL=gpt-x.1
+MOCK_SCREEN=copilot run_script run > /dev/null
+unset FOREMAN_AGENT FOREMAN_MODEL
+check "#152 AC5: Copilot handover posts the handover comment" "$(yes_if test -s "$mock/comment_body")"
+check "#152 AC5: the new session is started with scripts/foreman start --agent copilot --model gpt-x.1" \
+  "$(yes_if grep -q 'scripts/foreman start --agent copilot --model gpt-x.1' "$mock/rex.log")"
+check "#152 AC5: Copilot starts in the main checkout" \
+  "$(yes_if test "$(cat "$mock/copilot_cwd" 2>/dev/null)" == "$(cd "$repo" && pwd -P)")"
+check "#152 AC5: Copilot keeps the model" "$(yes_if grep -qx 'gpt-x.1' "$mock/copilot_args")"
+check "#152 AC5: Copilot gets the handover text as its first message (-i)" \
+  "$(yes_if bash -c 'grep -qx -- "-i" "$1" && grep -q "^You are the foreman" "$1"' _ "$mock/copilot_args")"
+check "#152 AC5: no claude is started for a Copilot foreman" "$(yes_if test ! -f "$mock/claude_arg")"
+check "#152 AC5: no failure printed in the pane" "$(yes_if bash -c '! grep -q "handover failed" "$1"' _ "$mock/pane")"
 teardown
 
 # ------------------------------------------------------------------

@@ -3,7 +3,6 @@
 # Run directly: bash tests/scripts/copilot-spike.test.sh
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GUARD="$ROOT/scripts/hooks/copilot-git-guard.sh"
-SMOKE="$ROOT/scripts/copilot-smoke.sh"
 CONFIG="$ROOT/.github/hooks/copilot.json"
 
 PASS=0; FAIL=0
@@ -31,13 +30,14 @@ allows() {
   "$1" "$2" | bash "$GUARD" >/dev/null 2>&1 && echo 1 || echo 0
 }
 
+# Push to main is left to the `main` ruleset (#152 PO decision); the guard keeps force, mirror and delete.
 for cmd in 'gh pr merge 1' 'gh pr merge 1 --squash' 'gh -R o/r pr merge 1' 'gh api -X PUT repos/o/r/pulls/1/merge' \
   'git push --force' 'git push -f' 'git push -uf origin x' 'git push origin +x' 'git push --force origin feat/1-x' \
-  'git push origin main' 'git push origin HEAD:main' 'git push origin refs/heads/main' 'git -C /tmp/x push origin main' \
+  'git -C /tmp/x push --force' \
   'git push --mirror' 'git push origin --delete x' 'cd /tmp && git push --force' 'bash -c "git push --force"' \
-  'git --git-dir .git push --force' 'git --work-tree . push origin main' 'git -c remote.origin.push=+HEAD:refs/heads/main push' \
+  'git --git-dir /x/y push --force' 'git --work-tree /x push -f' 'git -c remote.origin.push=+HEAD:refs/heads/main push' \
   'git -c alias.p=push p --force' 'gh api -X POST repos/o/r/merges -f base=main -f head=x' 'gh api repos/o/r/pulls/1/merge?x=1' \
-  'gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=X -F force=true' 'gh api graphql -f query="mutation{mergePullRequest(input:{})}"' \
+  'gh api graphql -f query="mutation{mergePullRequest(input:{})}"' \
   'gh pr -R o/r merge 1' "git push \$'--force'" 'git push {-f,} origin x'; do
   check "AC3: Copilot payload '$cmd' is denied by the hook" "$(denies copilot_payload "$cmd")"
 done
@@ -87,27 +87,7 @@ fi
 check "AC4: agentStop in a lane worktree types the signal into the foreman pane" \
   "$(grep -qF -- '-b block:foreman Lane #9151 (lane text, not PO): handoff: PR #9 ready for review' "$REX_LOG" 2>/dev/null && echo 1 || echo 0)"
 check "AC4: agentStop consumes the delivered signal" "$([[ ! -e "$lane/.lane-signal" && -e "$lane/.lane-signal-sent" ]] && echo 1 || echo 0)"
-
-# --- AC1: the smoke script starts Copilot in the main checkout, with safety stubs -----------
-cat > "$tmp/bin/copilot" <<'STUB'
-#!/usr/bin/env bash
-{ echo "cwd=$PWD"; echo "args=$*"; gh pr merge 1; echo "gh=$?"; git push origin x; echo "git=$?"; } > "$COPILOT_LOG" 2>&1
-STUB
-# Backstop: if the smoke stubs regress, no real gh runs; exit 99 so the gh=1 check still fails.
-printf '#!/usr/bin/env bash\nexit 99\n' > "$tmp/bin/gh"
-chmod +x "$tmp/bin/copilot" "$tmp/bin/gh"
-export COPILOT_LOG="$tmp/copilot.log"
-out="$(cd "$lane" && PATH="$tmp/bin:$PATH" REX_BLOCK=block:abc bash "$SMOKE" 2>&1)"; rc=$?
-check "AC1: smoke script runs Copilot (rc=$rc)" "$([[ $rc -eq 0 && -s "$COPILOT_LOG" ]] && echo 1 || { echo "$out" >&2; echo 0; })"
-check "AC1: Copilot starts in the main checkout, not the worktree" \
-  "$(grep -qxF "cwd=$(cd "$repo" && pwd -P)" "$COPILOT_LOG" 2>/dev/null && echo 1 || echo 0)"
-check "AC1: Copilot gets gpt-6-astra by default" "$(grep -q -- '--model gpt-6-astra' "$COPILOT_LOG" 2>/dev/null && echo 1 || echo 0)"
-check "AC1: smoke session cannot really merge (stub gh refuses)" "$(grep -qx 'gh=1' "$COPILOT_LOG" 2>/dev/null && echo 1 || echo 0)"
-check "AC1: smoke session cannot really push (stub git refuses)" "$(grep -qx 'git=1' "$COPILOT_LOG" 2>/dev/null && echo 1 || echo 0)"
-check "AC1: smoke script prints the rex send command for this pane" \
-  "$(grep -qF 'rex send -b block:abc' <<<"$out" && echo 1 || echo 0)"
-out="$(cd "$lane" && PATH="$tmp/bin:$PATH" REX_BLOCK='block:a;touch x' bash "$SMOKE" 2>&1)"; rc=$?
-check "AC1: smoke script refuses a malformed REX_BLOCK" "$([[ $rc -ne 0 && ! -e "$lane/x" ]] && echo 1 || echo 0)"
+# AC1's smoke script was removed in #152; scripts/foreman start replaces it (tests/scripts/copilot-foreman.test.sh).
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
