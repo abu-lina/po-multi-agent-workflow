@@ -260,6 +260,10 @@ check "guard: a tool not on the allowlist (write_bash) is denied" \
   "$(denies "$(payload write_bash '{"input":"ls"}')")"
 check "#155: task (subagent) is denied until a live check proves Copilot hooks its calls" \
   "$(denies "$(payload task '{"prompt":"edit src/a.ts"}')")"
+check "#162 AC1: the skill tool is allowed (it only loads instructions)" \
+  "$(allows "$(payload skill '{"skill":"mattpocock-skills:writing-for-agents"}')")"
+check "#162 AC2: an unknown tool is still denied" \
+  "$(denies "$(payload made_up_tool '{"x":"y"}')")"
 check "guard: editing scripts/hooks/** is denied" \
   "$(denies "$(payload edit '{"path":"scripts/hooks/copilot-git-guard.sh","old_str":"a","new_str":"b"}')")"
 check "guard: creating in .github/hooks/** is denied" \

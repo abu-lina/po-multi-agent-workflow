@@ -138,6 +138,8 @@ adapter "$repo" "$(cp_payload create "$repo" "$(pa "$repo/.claude/hooks/x.sh" '{
 check "AC1: Copilot create in .claude/hooks/ (denied path) is denied" "$(yes_if denied)"
 adapter "$repo" "$(cp_payload report_intent "$repo" '{"intent":"x"}')"
 check "AC1: a Copilot tool that neither reads nor writes files is allowed" "$(yes_if allowed)"
+adapter "$repo" "$(cp_payload skill "$repo" '{"skill":"mattpocock-skills:writing-for-agents"}')"
+check "#162 AC1: the Copilot foreman's skill tool is allowed by the gates" "$(yes_if allowed)"
 adapter "$lane" "$(cp_payload create "$lane" "$(pa "$lane/src/a.ts" '{"file_text":"x"}')")"
 check "AC1: a lane worktree is never gated" "$(yes_if allowed)"
 adapter "$repo" "$(jq -nc --arg c "$repo" '{"timestamp":1,"cwd":$c,"toolName":"edit","toolArgs":"{not json"}')"
