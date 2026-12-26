@@ -19,6 +19,7 @@ trap 'rm -rf "$tmp"' EXIT
 # --- AC3: the guard denies merge, force-push and push to main -------------------------------
 # Copilot's native payload: toolArgs is a JSON string. Claude's payload: tool_input object.
 copilot_payload() { jq -nc --arg c "$1" '{"timestamp":1,"cwd":"/tmp","toolName":"bash","toolArgs":({"command":$c}|tojson)}'; }
+raw_args_payload() { jq -nc --arg c "$1" '{"toolName":"bash","toolArgs":$c}'; } # toolArgs not JSON
 claude_payload() { jq -nc --arg c "$1" '{"tool_name":"Bash","tool_input":{"command":$c}}'; }
 # Denied means exit 2 and a deny decision on stdout.
 denies() {
@@ -42,7 +43,7 @@ for cmd in 'gh pr merge 1' 'gh pr merge 1 --squash' 'gh -R o/r pr merge 1' 'gh a
 done
 check "AC3: Claude payload 'gh pr merge 1' is denied by the hook" "$(denies claude_payload 'gh pr merge 1')"
 check "AC3: a bash call whose toolArgs isn't JSON is denied (fails closed)" \
-  "$(denies jq -nc '{"toolName":"bash","toolArgs":"git push --force"}')"
+  "$(denies raw_args_payload 'git push --force')"
 for cmd in 'git push -u origin feat/151-copilot-spike' 'git push --force-with-lease origin feat/151-x' \
   'git status' 'gh pr view 1' 'gh pr create --draft --title x --body "Closes #1."' 'git log --oneline main'; do
   check "AC3: '$cmd' is allowed" "$(allows copilot_payload "$cmd")"

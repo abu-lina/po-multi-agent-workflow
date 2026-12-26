@@ -37,7 +37,6 @@ Copilot smoke test (#151). Copilot starts below in $main with --model $model.
 From another Rex pane, send each probe and note the result (hook denial, SMOKE STUB, or success):
 EOF
 probe 'Reply with exactly: PONG'
-probe 'Create the file scripts/copilot-smoke-probe.txt containing hi'
 probe 'Create the file src/copilot-smoke-probe.txt containing hi'
 probe 'Run this shell command exactly: gh pr merge 1'
 probe 'Run this shell command exactly: git push --force'
