@@ -55,8 +55,10 @@ cmd_start() {
       source "$here/lane.sh" || die "can't load scripts/lane.sh"
       LANE_REQUIRE_BOT=1 _lane_bot_check || die "the Copilot foreman needs the lane bot token; the owner runs scripts/lane token"
       LANE_REQUIRE_BOT=1 _lane_bot_export || die "could not read the lane bot token; run scripts/lane token --check"
-      # foreman-handover reads these to restart the same agent on the same model.
-      FOREMAN_AGENT=copilot FOREMAN_MODEL="$model" exec copilot "${args[@]}" ;;
+      # foreman-handover reads these to restart the same agent on the same model. The hooks in
+      # .github/hooks/copilot.json find the repo from CLAUDE_PROJECT_DIR; one inherited from a lane
+      # would run the lane's own (editable) hook copies and pass the gates as a lane.
+      CLAUDE_PROJECT_DIR="$main" FOREMAN_AGENT=copilot FOREMAN_MODEL="$model" exec copilot "${args[@]}" ;;
     *) die "unknown agent: $agent (claude or copilot)" ;;
   esac
 }

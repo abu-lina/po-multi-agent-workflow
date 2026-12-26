@@ -61,4 +61,5 @@ bash tests/scripts/synced-tests-in-verify.test.sh
 bash tests/scripts/copilot-spike.test.sh
 bash tests/scripts/lane-md-advice.test.sh
 bash tests/scripts/copilot-foreman.test.sh
+bash tests/scripts/copilot-foreman-gates.test.sh
 bash scripts/hooks/tests/tool-paths-gates.test.sh
