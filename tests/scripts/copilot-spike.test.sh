@@ -41,6 +41,11 @@ for cmd in 'git push -u origin feat/151-copilot-spike' 'git push --force-with-le
 done
 check "AC3: the guard is a Copilot preToolUse hook in .github/hooks/copilot.json" \
   "$(jq -e '.version == 1 and any(.hooks.preToolUse[]; .bash | contains("copilot-git-guard.sh"))' "$CONFIG" >/dev/null 2>&1 && echo 1 || echo 0)"
+# Like #137: the hook finds the repo from CLAUDE_PROJECT_DIR even when the shell cd'd out of it.
+pre_cmd="$(jq -r '[.hooks.preToolUse[].bash][0] // empty' "$CONFIG" 2>/dev/null)"
+out="$(cd "$tmp" && copilot_payload 'gh pr merge 1' | CLAUDE_PROJECT_DIR="$ROOT" bash -c "$pre_cmd" 2>/dev/null)"; rc=$?
+check "AC3: preToolUse resolves the repo via CLAUDE_PROJECT_DIR from outside the repo" \
+  "$([[ $rc -eq 2 && "$out" == *"COPILOT GUARD: gh pr merge"* ]] && echo 1 || echo 0)"
 
 # --- AC4: agentStop delivers .lane-signal to the foreman pane ---------------------------------
 # Throwaway repo with a lane worktree and a stub rex that logs what it would type.
