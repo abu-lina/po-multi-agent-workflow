@@ -11,7 +11,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 check() { if [[ "$2" == "1" ]]; then pass "$1"; else fail "$1"; fi; }
 
 section4="$(sed -n '/^## 4\. Verify/,/^## 5\./p' "$LANE")"
-para="$(printf '%s\n' "$section4" | grep 'E2E_REUSE_SERVER' )"
+para="$section4"
 
 # AC1: the free-port instruction comes first; reuse is an exception, and the blocked rule stays.
 free_pos="$(printf '%s' "$para" | grep -ob 'free port' | head -n 1 | cut -d: -f1)"
