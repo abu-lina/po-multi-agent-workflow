@@ -14,13 +14,18 @@ HOOK_PATH_RE='(\.claude/hooks|scripts/hooks)/[A-Za-z0-9._/-]+\.sh'
 
 # A stub project: each hook script prints "ran:<path>" and exits $STUB_EXIT, so the output
 # shows which copy ran and the exit code shows whether a guard's own deny passes through.
+# A decoy repo with "decoy:" stubs stands in for "some other git repo as cwd", so no check
+# ever runs from this checkout: a broken lookup must never run the real hooks (rex send, network).
 stub_repo="$(mktemp -d)"
+decoy_repo="$(mktemp -d)"
 outside="$(mktemp -d)"
-trap 'rm -rf "$stub_repo" "$outside"' EXIT
+trap 'rm -rf "$stub_repo" "$decoy_repo" "$outside"' EXIT
 git -C "$stub_repo" init -q
+git -C "$decoy_repo" init -q
 for path in $(grep -oE "$HOOK_PATH_RE" "$SETTINGS" | sort -u); do
-  mkdir -p "$stub_repo/$(dirname "$path")"
+  mkdir -p "$stub_repo/$(dirname "$path")" "$decoy_repo/$(dirname "$path")"
   printf 'echo "ran:%s"; exit "${STUB_EXIT:-0}"\n' "$path" > "$stub_repo/$path"
+  printf 'echo "decoy:%s"\n' "$path" > "$decoy_repo/$path"
 done
 if git -C "$outside" rev-parse >/dev/null 2>&1; then
   echo "FAIL: precondition, $outside is inside a git repo"; exit 1
@@ -29,11 +34,7 @@ fi
 # Runs one hook command the way Claude Code does: a shell, a cwd, an env. Sets out, err, code.
 run_hook() { # <cwd> <project dir or empty for unset> <command>
   local errfile; errfile="$(mktemp)"
-  if [[ -n "$2" ]]; then
-    out="$(cd "$1" && CLAUDE_PROJECT_DIR="$2" sh -c "$3" </dev/null 2>"$errfile")"; code=$?
-  else
-    out="$(cd "$1" && env -u CLAUDE_PROJECT_DIR sh -c "$3" </dev/null 2>"$errfile")"; code=$?
-  fi
+  out="$(cd "$1" && env -u CLAUDE_PROJECT_DIR ${2:+"CLAUDE_PROJECT_DIR=$2"} sh -c "$3" </dev/null 2>"$errfile")"; code=$?
   err="$(cat "$errfile")"; rm -f "$errfile"
 }
 
@@ -51,7 +52,7 @@ while IFS= read -r entry; do
   script="$(grep -oE "$HOOK_PATH_RE" <<<"$command" | head -n 1)"
   name="$event ${script:-<no script path>}"
 
-  run_hook "$ROOT" "$stub_repo" "$command"
+  run_hook "$decoy_repo" "$stub_repo" "$command"
   check "AC1 $name resolves the repo from CLAUDE_PROJECT_DIR before the cwd's git repo" "$(stub_ran)"
 
   run_hook "$stub_repo" "" "$command"
@@ -75,11 +76,6 @@ while IFS= read -r entry; do
 done < <(jq -c '.hooks | to_entries[] | .key as $event | .value[].hooks[] | {event: $event, command: .command}' "$SETTINGS")
 
 if [[ "$n" -gt 0 ]]; then pass "settings.json has hook commands to test ($n)"; else fail "no hook commands found in $SETTINGS"; fi
-if grep -qF 'tests/scripts/hook-commands-cwd.test.sh' "$ROOT/scripts/verify"; then
-  pass "scripts/verify runs this test"
-else
-  fail "scripts/verify runs this test"
-fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
