@@ -59,4 +59,5 @@ bash tests/scripts/lane-gnu-sed.test.sh
 bash tests/scripts/hook-commands-cwd.test.sh
 bash tests/scripts/synced-tests-in-verify.test.sh
 bash tests/scripts/copilot-spike.test.sh
+bash tests/scripts/lane-md-advice.test.sh
 bash scripts/hooks/tests/tool-paths-gates.test.sh
