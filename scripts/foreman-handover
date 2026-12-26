@@ -12,6 +12,9 @@ set -uo pipefail
 unset GH_HOST
 
 MARKER='<!-- foreman-handover -->'
+# scripts/foreman start --agent copilot exports FOREMAN_AGENT=copilot; anything else is the Claude foreman.
+AGENT=claude
+[[ "${FOREMAN_AGENT:-}" == copilot ]] && AGENT=copilot
 SETUP='one-time setup: gh label create handover && gh issue create --title "Foreman handover log" --label handover --body "Handover comments from scripts/foreman-handover." && gh issue pin <number>'
 
 # The restart helper sets PANE_TTY: its stderr is /dev/null, the PO reads the pane.
@@ -179,6 +182,13 @@ verify_new() {
   while (( i < tries )); do
     screen="$(rex capture -s "$session" -b "$block" 2>/dev/null |
       awk -v m="$marker" '{ sub(/[[:space:]]+$/, "") } $0 == m { seen = 1; buf = ""; next } seen { buf = buf $0 "\n" } END { printf "%s", buf }')"
+    # Copilot shows the first message it was started with; a failed start never prints it.
+    if [[ "$AGENT" == copilot ]]; then
+      [[ "$screen" == *"You are the foreman"* ]] && return 0
+      sleep "$delay"
+      i=$((i + 1))
+      continue
+    fi
     if [[ "$screen" == *"trust this folder"* ]]; then
       printf 'claude is showing the folder-trust dialog for %s; trust it once by hand, then run the start command below\n' "$root"
       return 2
@@ -202,8 +212,8 @@ claude_pid() {
     return
   fi
   while p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" && [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]]; do
-    if [[ "$(basename "$(ps -o comm= -p "$p")")" == claude ||
-      "$(ps -o args= -p "$p")" =~ ^[^[:space:]]*node[[:space:]]+[^[:space:]]*/claude([[:space:]]|$) ]]; then
+    if [[ "$(basename "$(ps -o comm= -p "$p")")" == "$AGENT" ||
+      "$(ps -o args= -p "$p")" =~ ^[^[:space:]]*node[[:space:]]+[^[:space:]]*/$AGENT([[:space:]]|$) ]]; then
       printf '%s\n' "$p"
       return
     fi
@@ -306,6 +316,10 @@ cmd_restart() {
   local start marker why rc i=0 tries="${FOREMAN_EXIT_TRIES:-120}" delay="${FOREMAN_VERIFY_DELAY:-1}"
   # shellcheck disable=SC2016 # $(cat ...) is literal text for the pane's shell to run
   start="$(printf 'cd %q && claude "$(cat %q)"' "$root" "$file")"
+  if [[ "$AGENT" == copilot ]]; then
+    start="$(printf 'cd %q && bash scripts/foreman start --agent copilot --model %q --prompt-file %q' \
+      "$root" "${FOREMAN_MODEL:-gpt-6.3-astra}" "$file")"
+  fi
 
   # Let the Bash tool call that ran "run" finish first.
   while kill -0 "$parent" 2>/dev/null && (( i++ < tries )); do sleep "$delay"; done

@@ -146,7 +146,7 @@ check "AC4: with all 5 results merge-card prints the merge command" \
 
 # --- AC6: no Co-authored-by from Copilot -----------------------------------------------------
 check "AC6: repo-level Copilot config sets includeCoAuthoredBy false" \
-  "$(yes_if jq -e '.includeCoAuthoredBy == false' "$ROOT/.github/copilot/settings.json")"
+  "$(yes_if bash -c 'jq -e ".includeCoAuthoredBy == false" "$1" > /dev/null' _ "$ROOT/.github/copilot/settings.json")"
 
 # --- guard hardening (PO comment 2026-12-26) -------------------------------------------------
 payload() { jq -nc --arg t "$1" --argjson a "$2" '{"timestamp":1,"cwd":"/tmp","toolName":$t,"toolArgs":($a|tojson)}'; }
