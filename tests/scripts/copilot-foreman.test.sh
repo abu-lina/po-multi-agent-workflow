@@ -145,7 +145,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
 52758cb034b0d77a98862e239b943ad72d83e691 .claude/settings.json
-0f6492fe3c1d714e20d6b46578b2cfef865dd3a9 docs/agents/foreman.md
+1b98f8d20e156133de68817922b819b01aacd1ec docs/agents/foreman.md
 PINS
 )"
 now="$(cd "$ROOT" && git ls-files .claude/settings.json .claude/hooks docs/agents/foreman.md | LC_ALL=C sort |
@@ -260,6 +260,10 @@ check "guard: a tool not on the allowlist (write_bash) is denied" \
   "$(denies "$(payload write_bash '{"input":"ls"}')")"
 check "#155: task (subagent) is denied until a live check proves Copilot hooks its calls" \
   "$(denies "$(payload task '{"prompt":"edit src/a.ts"}')")"
+check "#162 AC1: the skill tool is allowed (it only loads instructions)" \
+  "$(allows "$(payload skill '{"skill":"mattpocock-skills:writing-for-agents"}')")"
+check "#162 AC2: an unknown tool is still denied" \
+  "$(denies "$(payload made_up_tool '{"x":"y"}')")"
 check "guard: editing scripts/hooks/** is denied" \
   "$(denies "$(payload edit '{"path":"scripts/hooks/copilot-git-guard.sh","old_str":"a","new_str":"b"}')")"
 check "guard: creating in .github/hooks/** is denied" \
