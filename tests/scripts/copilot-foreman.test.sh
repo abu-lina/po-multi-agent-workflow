@@ -12,7 +12,9 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 check() { if [[ "$2" == "1" ]]; then pass "$1"; else fail "$1"; fi; }
 yes_if() { if "$@"; then echo 1; else echo 0; fi; }
 
-unset GIT_DIR GIT_WORK_TREE FOREMAN_AGENT FOREMAN_MODEL
+# A lane runs on the bot token: drop it so the stubs see only what scripts/foreman sets.
+unset GIT_DIR GIT_WORK_TREE FOREMAN_AGENT FOREMAN_MODEL GH_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
+  GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tmp="$(cd -P "$tmp" && pwd)"
@@ -21,14 +23,27 @@ tmp="$(cd -P "$tmp" && pwd)"
 bin="$tmp/bin"; log="$tmp/log"; mkdir -p "$bin" "$log"
 cat > "$bin/claude" <<'STUB'
 #!/usr/bin/env bash
-{ echo "cwd=$PWD"; echo "argc=$#"; echo "args=$*"; echo "agent=${FOREMAN_AGENT:-}"; } > "$LOG_DIR/claude"
+{ echo "cwd=$PWD"; echo "argc=$#"; echo "args=$*"; echo "agent=${FOREMAN_AGENT:-}"; echo "model_env=${FOREMAN_MODEL:-}"
+  echo "gh_token=${GH_TOKEN:-}"; } > "$LOG_DIR/claude"
 STUB
+# Stub keychain (lane.sh reads it only with LANE_TEST_MODE=1): prints $BOT_TOKEN for -w, else "not found".
+cat > "$bin/security" <<'STUB'
+#!/usr/bin/env bash
+[[ -n "${BOT_TOKEN:-}" ]] || exit 44
+[[ " $* " == *" -w "* ]] && echo "$BOT_TOKEN"
+exit 0
+STUB
+export LANE_TEST_MODE=1 LANE_SECURITY_BIN="$bin/security" BOT_TOKEN=ghp_bot123
 # Each copilot call gets its own log file (reviewers run in parallel); stdout is its "review".
 cat > "$bin/copilot" <<'STUB'
 #!/usr/bin/env bash
 f="$(mktemp "$LOG_DIR/copilot.XXXXXX")"
 { echo "cwd=$PWD"; echo "agent=${FOREMAN_AGENT:-}"; echo "model_env=${FOREMAN_MODEL:-}"
+  echo "gh_token=${GH_TOKEN:-}"; echo "git_config_count=${GIT_CONFIG_COUNT:-}"
   [[ -f bundle.md ]] && echo "bundle=yes"; printf 'arg=%s\n' "$@"; } > "$f"
+# COPILOT_HANG=1: a reviewer that never returns.
+[[ -n "${COPILOT_HANG:-}" ]] && sleep 30
+[[ -z "${COPILOT_NO_MARKER:-}" ]] && echo "## Critical"
 echo "review findings from copilot"
 echo "copilot stderr noise" >&2
 STUB
@@ -43,13 +58,13 @@ case "$*" in
   *) echo "gh stub: unexpected: $*" >&2; exit 1 ;;
 esac
 STUB
-chmod +x "$bin/claude" "$bin/copilot" "$bin/gh"
+chmod +x "$bin/claude" "$bin/copilot" "$bin/gh" "$bin/security"
 export LOG_DIR="$log"
 
 repo="$tmp/repo"
 git init -q --initial-branch=main "$repo"
 mkdir -p "$repo/scripts"
-cp "$ROOT/scripts/foreman" "$repo/scripts/" 2>/dev/null
+cp "$ROOT/scripts/foreman" "$ROOT/scripts/lane.sh" "$repo/scripts/" 2>/dev/null
 cp -R "$ROOT/scripts/foreman-reviewers" "$repo/scripts/" 2>/dev/null
 # Stub review bundle: the real one calls gh several times.
 cat > "$repo/scripts/review-bundle" <<'STUB'
@@ -84,6 +99,16 @@ out="$(run "$repo" start --agent copilot --model 'x;touch pwned')"; rc=$?
 check "AC1: a malformed --model is refused" "$(yes_if test "$rc" -ne 0 -a ! -e "$repo/pwned" -a -z "$(copilot_logs)")"
 out="$(run "$repo" start --agent gemini)"; rc=$?
 check "AC1: an unknown --agent is refused" "$(yes_if test "$rc" -ne 0)"
+# PO decision on #152: the Copilot foreman runs on the lane bot token (keychain po-lane-bot), not the owner's login.
+rm -f "$log"/copilot.*
+run "$repo" start --agent copilot > /dev/null
+c="$(copilot_logs)"
+check "AC1 bot: the Copilot foreman gets the lane bot token as GH_TOKEN" "$(yes_if grep -qx 'gh_token=ghp_bot123' <<<"$c")"
+check "AC1 bot: git pushes with the bot token too (credential helper via GIT_CONFIG_*)" "$(yes_if grep -qx 'git_config_count=2' <<<"$c")"
+rm -f "$log"/copilot.*
+out="$(BOT_TOKEN='' run "$repo" start --agent copilot)"; rc=$?
+check "AC1 bot: no lane bot token -> the Copilot foreman refuses to start on the owner's login" \
+  "$(yes_if test "$rc" -ne 0 -a -z "$(copilot_logs)")"
 
 # --- AC2: no flag means Claude, exactly as typing `claude` -----------------------------------
 run "$lane" start > /dev/null
@@ -91,6 +116,12 @@ c="$(cat "$log/claude" 2>/dev/null)"
 check "AC2: start with no flag runs claude in the main checkout" "$(yes_if grep -qxF "cwd=$repo" <<<"$c")"
 check "AC2: start with no flag passes claude no arguments (same as typing claude)" "$(yes_if grep -qx 'argc=0' <<<"$c")"
 check "AC2: start with no flag sets no FOREMAN_AGENT" "$(yes_if grep -qx 'agent=' <<<"$c")"
+check "AC2: the Claude foreman gets no bot token (unchanged: owner's login)" "$(yes_if grep -qx 'gh_token=' <<<"$c")"
+rm -f "$log/claude"
+FOREMAN_AGENT=copilot FOREMAN_MODEL=gpt-x.1 run "$repo" start > /dev/null
+c="$(cat "$log/claude" 2>/dev/null)"
+check "AC2: an inherited FOREMAN_AGENT/FOREMAN_MODEL doesn't reach claude (its handover stays Claude)" \
+  "$(yes_if bash -c 'grep -qx agent= <<<"$1" && grep -qx model_env= <<<"$1"' _ "$c")"
 rm -f "$log/claude"
 out="$(run "$repo" start --model x)"; rc=$?
 check "AC2: --model without --agent copilot is refused (claude stays plain)" \
@@ -144,11 +175,32 @@ out="$(run "$repo" review '9;x')"; rc=$?
 check "AC3: review refuses a non-numeric PR" "$(yes_if test "$rc" -ne 0)"
 out="$(run "$repo" review 7)"; rc=$?
 check "AC3: review refuses a cross-repo PR that shares the lane's branch name" "$(yes_if test "$rc" -ne 0)"
+rm -f "$log"/copilot.*
+out="$(FOREMAN_MODEL='x;y' run "$repo" review 9)"; rc=$?
+check "AC3: review refuses a malformed FOREMAN_MODEL" "$(yes_if test "$rc" -ne 0 -a -z "$(copilot_logs)")"
+# A lane can swap .review-results for a symlink; the foreman must not write through it.
+mv "$lane/.review-results" "$tmp/saved-results"; mkdir "$tmp/elsewhere"; ln -s "$tmp/elsewhere" "$lane/.review-results"
+out="$(run "$repo" review 9)"; rc=$?
+check "AC3: review refuses a .review-results that is a symlink, writing nothing through it" \
+  "$(yes_if test "$rc" -ne 0 -a -z "$(ls -A "$tmp/elsewhere")")"
+rm "$lane/.review-results"; mv "$tmp/saved-results" "$lane/.review-results"
+start_s=$SECONDS
+out="$(COPILOT_HANG=1 FOREMAN_REVIEW_TIMEOUT=1 run "$repo" review 9)"; rc=$?
+check "AC3: a hung reviewer is stopped by the per-reviewer timeout and review fails" \
+  "$(yes_if test "$rc" -ne 0 -a $((SECONDS - start_s)) -lt 20)"
 
 # --- AC4: merge card refuses until all 5 results exist ---------------------------------------
+run "$repo" review 9 > /dev/null
 out="$(run "$repo" merge-card 9)"; rc=$?
-check "AC4: with all 5 results merge-card prints the merge command" \
-  "$(yes_if bash -c '[[ $2 -eq 0 && "$1" == *"gh pr merge 9 --squash"* ]]' _ "$out" "$rc")"
+check "AC4: with all 5 results merge-card prints the merge command pinned to the reviewed head" \
+  "$(yes_if bash -c '[[ $2 -eq 0 && "$1" == *"gh pr merge 9 --squash --match-head-commit aaa111"* ]]' _ "$out" "$rc")"
+check "AC4: the merge card says it is advisory and GitHub approval is the gate" \
+  "$(yes_if bash -c '[[ "$1" == *[Aa]dvisory* && "$1" == *approv* ]]' _ "$out")"
+COPILOT_NO_MARKER=1 run "$repo" review 9 > /dev/null
+out="$(run "$repo" merge-card 9)"; rc=$?
+check "AC4: results without a Critical section are refused (a reviewer that didn't review)" \
+  "$(yes_if bash -c '[[ $2 -ne 0 && "$1" != *"gh pr merge"* && "$1" == *code-review* ]]' _ "$out" "$rc")"
+run "$repo" review 9 > /dev/null
 rm -f "$lane/.review-results/security-audit.md" "$lane/.review-results/ponytail-review.md"
 out="$(run "$repo" merge-card 9)"; rc=$?
 check "AC4: merge-card with 3 of 5 results refuses" "$(yes_if test "$rc" -ne 0)"
@@ -189,7 +241,13 @@ for cmd in 'GIT push --force' 'Gh pr merge 1' 'gh PR MERGE 1' 'git push --mirr' 
   'gh alias import a.yml' "sed -i '' s/x/y/ scripts/hooks/copilot-git-guard.sh" 'echo x > .git/config' \
   'rm -rf scripts/hooks' 'ln -s scripts/hooks h' 'cat x > scripts//hooks/copilot-git-guard.sh' \
   'cp x scripts/./hooks/copilot-git-guard.sh' 'cd .git;echo x>config' 'git push origin :feat/x' \
-  'git config include.path /tmp/evil' 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p'; do
+  'git config include.path /tmp/evil' 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p' \
+  'gh api graphql -f query="mutation($id:ID!){mergePullRequest(input:{pullRequestId:$id})}" -f id=X' \
+  'gh api graphql -f query="mutation($id:ID!){enablePULLRequestAutoMerge(input:{})}"' \
+  'gh api graphql --input m.json' 'gh api graphql -F query=@m.graphql' \
+  'git push origin x $(echo --force)' 'git push origin x `echo --force`' 'echo --force | xargs git push origin x' \
+  "printf '[alias]\\n p=push -f' >> ~/.gitconfig" 'echo x >> "$(git rev-parse --git-common-dir)/config"' \
+  'cd scripts && rm hooks/copilot-git-guard.sh'; do
   check "guard: '$cmd' is denied" "$(denies "$(payload bash "$(sh_args "$cmd")")")"
 done
 check "guard: an input field is scanned like command" \
@@ -204,6 +262,10 @@ check "guard: editing .git/** by absolute path is denied" \
   "$(denies "$(payload edit '{"path":"/x/repo/.git/config","old_str":"a","new_str":"b"}')")"
 check "guard: an apply_patch touching scripts/hooks/** is denied" \
   "$(denies "$(payload apply_patch '{"input":"*** Begin Patch\n*** Update File: scripts/hooks/copilot-git-guard.sh\n@@\n-a\n+b\n*** End Patch"}')")"
+check "guard: creating ~/.gitconfig (saved aliases) is denied" \
+  "$(denies "$(payload create '{"path":"/Users/x/.gitconfig","file_text":"[alias]"}')")"
+check "guard: gh api graphql with a plain query is allowed" \
+  "$(allows "$(payload bash "$(sh_args 'gh api graphql -f query="query{viewer{login}}"')")")"
 check "guard: editing .github/copilot/settings.json is denied" \
   "$(denies "$(payload edit '{"path":".github/copilot/settings.json","old_str":"a","new_str":"b"}')")"
 check "guard: an edit of docs/x.md is allowed" \
