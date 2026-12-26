@@ -34,7 +34,7 @@ args="$(jq -r '(.tool_input // .toolArgs // "") | if type == "string" then . els
 if jq -e 'has("toolName")' <<<"$input" >/dev/null 2>&1; then
   case "$tool" in
     bash | read_bash | stop_bash | list_bash | view | create | edit | apply_patch | glob | rg | grep | web_fetch | \
-      report_intent | update_todo | think) ;; # task (subagents): denied until a live check proves Copilot hooks their calls (#155)
+      report_intent | update_todo | think | skill) ;; # skill only loads instructions (#162). task (subagents): denied until a live check proves Copilot hooks their calls (#155)
     *) deny "the ${tool:-unnamed} tool" ;;
   esac
 fi
