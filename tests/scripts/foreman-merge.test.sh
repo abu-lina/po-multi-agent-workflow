@@ -32,6 +32,8 @@ case "$*" in
   "pr view 9 --json mergeable"*) cat "$LOG_DIR/mergeable" 2>/dev/null || echo MERGEABLE ;;
   "pr review 9 "*) ;;
   "pr merge 9 "*) [[ ! -e "$LOG_DIR/merge_fails" ]] || exit 1 ;;
+  "api repos/{owner}/{repo}/pulls/9/reviews --jq "*) echo 77 ;;
+  "api -X PUT repos/{owner}/{repo}/pulls/9/reviews/77/dismissals "*) ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 1 ;;
 esac
 STUB
@@ -79,6 +81,10 @@ reset; touch "$log/merge_fails"
 out="$(merge 9 aaa111 --po-ok)"; rc=$?
 check "AC1: a failed merge stops before lane done" \
   "$(yes_if test "$rc" -ne 0 -a -n "$(grep '^gh pr merge' "$log/calls" 2>/dev/null)" -a -z "$(grep '^lane done' "$log/calls" 2>/dev/null)")"
+# The ruleset counts a leftover approval; a lane could then merge by a route the hook misses.
+check "AC1: a failed merge dismisses the approval it just gave, and says so" \
+  "$(yes_if test -n "$(grep '^gh api -X PUT repos/{owner}/{repo}/pulls/9/reviews/77/dismissals' "$log/calls" 2>/dev/null)" \
+    -a -n "$(grep -i 'dismissed' <<<"$out")")"
 
 # --- AC3: hard stops: no approval, no merge, and the owner is told why ------------------------
 # refused <text>: the last run failed, approved and merged nothing, and its output names <text>.
@@ -127,7 +133,7 @@ cp "$ROOT/scripts/verify" "$vrepo/scripts/verify"
 for f in $(grep -oE '^bash [^ ]+$' "$ROOT/scripts/verify" | cut -d' ' -f2); do
   mkdir -p "$vrepo/$(dirname "$f")"; echo 'exit 0' > "$vrepo/$f"
 done
-git -C "$vrepo" add -A
+git -C "$vrepo" add scripts tests
 git -C "$vrepo" -c user.name=t -c user.email=t@t commit -q -m init
 vstamp="$(git -C "$vrepo" rev-parse --path-format=absolute --git-path verify-ok)"
 vhead="$(git -C "$vrepo" rev-parse HEAD)"
@@ -206,7 +212,7 @@ for stop in 'verify' 'conflict' 'head moved' 'Lane #'; do
   check "AC4: foreman.md lists the hard stop: $stop" "$(yes_if bash -c 'grep -i "hard stop" -A8 "$1" | grep -qiF -- "$2"' _ "$f" "$stop")"
 done
 check "AC4: setup-decisions.md records the decision (#139)" \
-  "$(yes_if grep -qE '#139.*|.*#139' "$ROOT/docs/agents/setup-decisions.md")"
+  "$(yes_if grep -qF '#139' "$ROOT/docs/agents/setup-decisions.md")"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
