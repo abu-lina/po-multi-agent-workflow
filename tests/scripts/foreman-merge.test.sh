@@ -3,7 +3,8 @@
 # Run directly: bash tests/scripts/foreman-merge.test.sh
 # Everything runs in a throwaway repo with stub gh and scripts/lane; nothing real is merged.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-HOOK="$ROOT/scripts/hooks/merge-role-gate.sh"
+# In .claude/hooks/: Claude Code refuses agent writes there, so a lane can't edit its copy to exit 0.
+HOOK="$ROOT/.claude/hooks/merge-role-gate.sh"
 GUARD="$ROOT/scripts/hooks/copilot-git-guard.sh"
 
 PASS=0; FAIL=0
@@ -184,9 +185,11 @@ s="$ROOT/.claude/settings.json"
 check "AC2: settings.json no longer denies gh pr merge for every role" \
   "$(yes_if bash -c '! jq -e ".permissions.deny[] | select(startswith(\"Bash(gh pr merge\"))" "$1" > /dev/null' _ "$s")"
 check "AC2: the role gate is a PreToolUse Bash hook in settings.json" \
-  "$(yes_if bash -c 'jq -e ".hooks.PreToolUse[] | select(.matcher == \"Bash\") | .hooks[].command | select(contains(\"scripts/hooks/merge-role-gate.sh\"))" "$1" > /dev/null' _ "$s")"
+  "$(yes_if bash -c 'jq -e ".hooks.PreToolUse[] | select(.matcher == \"Bash\") | .hooks[].command | select(contains(\"/.claude/hooks/merge-role-gate.sh\"))" "$1" > /dev/null' _ "$s")"
 check "AC2: the hook is synced with settings.json (SYNC_FILES)" \
-  "$(yes_if grep -qxF '  scripts/hooks/merge-role-gate.sh' "$ROOT/scripts/sync-workflow.sh")"
+  "$(yes_if grep -qxF '  .claude/hooks/merge-role-gate.sh' "$ROOT/scripts/sync-workflow.sh")"
+check "AC2: the hook lives only in .claude/hooks/, which agents can't write" \
+  "$(yes_if test -f "$HOOK" -a ! -e "$ROOT/scripts/hooks/merge-role-gate.sh")"
 check "AC2: scripts/foreman is synced, since foreman.md tells the foreman to run it" \
   "$(yes_if grep -qxF '  scripts/foreman' "$ROOT/scripts/sync-workflow.sh")"
 

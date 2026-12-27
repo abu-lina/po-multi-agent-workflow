@@ -137,6 +137,7 @@ ff4d4f5c4073ac909cd140db7d48791606e3b4c3 .claude/hooks/foreman-no-code-gate.sh
 17f22a8507b90b15c40373162773e2c044ef2eee .claude/hooks/foreman-no-read-src-gate.sh
 792f122bf716cb9a9de48bbe156f62d313b8b968 .claude/hooks/idea-detection-nudge.sh
 6ceef6b46bd94f990b7da31cbd08bc805c10551e .claude/hooks/lib/tool-paths.sh
+c2e93fba842cf22d25727b121b62e8e1ece0934a .claude/hooks/merge-role-gate.sh
 3bbb66d16e5f3007a4bd0a079f94e1a581bc0e8d .claude/hooks/no-session-rename.sh
 f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 976fa9014aaca7758ae63011606ac0798bc1cde1 .claude/hooks/post-write-check.sh
@@ -144,7 +145,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 252f7bcc54f967677f8ba771e510813d3f913d89 .claude/hooks/strip-attribution.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
-bd77de7f110fccd2333f191c42c945ca098c1ae1 .claude/settings.json
+586f52f90e6eafcfd6dd624b15590ccbd246090c .claude/settings.json
 a738e71740b3aa828541f47a207508518126b3be docs/agents/foreman.md
 PINS
 )"

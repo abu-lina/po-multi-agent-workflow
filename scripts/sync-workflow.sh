@@ -62,10 +62,10 @@ SYNC_FILES=(
   .claude/hooks/no-session-rename.sh
   .claude/hooks/foreman-no-code-gate.sh
   .claude/hooks/foreman-no-read-src-gate.sh
+  .claude/hooks/merge-role-gate.sh
   .claude/hooks/lib/tool-paths.sh
   scripts/hooks/tests/tool-paths-gates.test.sh
   scripts/hooks/lane-signal-notify.sh
-  scripts/hooks/merge-role-gate.sh
   scripts/sync-workflow.sh
   reference/operate.md
   reference/polish.md
