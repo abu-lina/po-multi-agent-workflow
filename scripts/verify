@@ -20,6 +20,9 @@ unset LANE_RUNNER
 bash scripts/lint-shell.sh
 bash scripts/check-synced-tests.sh
 
+# The suites run in parallel so verify fits a lane's 10-minute Bash call (#164). Each line stays
+# `bash <file>`: scripts/check-synced-tests.sh greps for it. Run one line alone to reproduce.
+suites="$(cat <<'EOF'
 bash scripts/test-ui-taste-gate.sh
 bash scripts/test-lane-done-gh-host.sh
 bash scripts/test-lane-env-lane.sh
@@ -62,4 +65,26 @@ bash tests/scripts/copilot-spike.test.sh
 bash tests/scripts/lane-md-advice.test.sh
 bash tests/scripts/copilot-foreman.test.sh
 bash tests/scripts/copilot-foreman-gates.test.sh
+bash tests/scripts/verify-for-lanes.test.sh
 bash scripts/hooks/tests/tool-paths-gates.test.sh
+EOF
+)"
+
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
+pids=() cmds=() i=0
+while IFS= read -r cmd; do
+  $cmd > "$logs/$i.log" 2>&1 < /dev/null &
+  pids+=("$!"); cmds+=("$cmd"); i=$((i + 1))
+done <<<"$suites"
+
+failed=0
+for i in "${!pids[@]}"; do
+  if wait "${pids[$i]}"; then
+    echo "ok   ${cmds[$i]}"
+  else
+    echo "FAIL ${cmds[$i]}"; sed 's/^/  | /' "$logs/$i.log"; failed=$((failed + 1))
+  fi
+done
+echo "verify: ${#pids[@]} suites, $failed failed"
+[[ $failed -eq 0 ]]

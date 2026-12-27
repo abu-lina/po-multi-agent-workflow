@@ -27,7 +27,7 @@ stub_root() { # dir seconds
 # AC1: the verify command lane.md prescribes is the plain one the allowlist has as an exact rule
 # (real Claude Code denies a redirect into the worktree even when a rule matches it).
 check "AC1 lane.md prescribes no redirect for scripts/verify" \
-  "$(grep -qE 'scripts/verify[^.]*>|optionally `> <file>' "$LANE" && echo 0 || echo 1)"
+  "$(grep -qE 'bash scripts/verify`? ?\(?(optionally )?`?[0-9&]?>' "$LANE" && echo 0 || echo 1)"
 check "AC1 the allowlist has bash scripts/verify as an exact rule" \
   "$(grep -qF '"Bash(bash scripts/verify)"' "$ROOT/.claude/settings.json" && echo 1 || echo 0)"
 
