@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Run all checks. All must pass before pushing. Called by lane.md step 4 and
-# pr-loop.md fix-CI step. Replace the TODO below with your project's commands.
+# pr-loop.md fix-CI step. Replace the suites list below with your project's commands.
 #
 # Example for a Next.js/Vitest/Playwright project:
 #
 #   npm run type-check
 #   npm run lint
 #   npx vitest run
-#   NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co \
-#   NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_placeholder \
-#   npm run build
+#   NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_placeholder npm run build
 #
-# Keep one command per line so a single failure is easy to reproduce.
+# One complete command per line, no trailing backslash, so a single failure is easy to reproduce.
+# Lines in the suites list run in parallel; put commands that must run in order above it.
 
 set -euo pipefail
 # A background lane's runner exports this; tests must not see it (#73).
@@ -20,9 +19,12 @@ unset LANE_RUNNER
 bash scripts/lint-shell.sh
 bash scripts/check-synced-tests.sh
 
-# The suites run in parallel so verify fits a lane's 10-minute Bash call (#164). Each line stays
-# `bash <file>`: scripts/check-synced-tests.sh greps for it. Run one line alone to reproduce.
+# Parallel so verify fits a lane's 10-minute Bash call (#164). Keep test lines as `bash <file>`:
+# scripts/check-synced-tests.sh greps for them. The slowest suites go first.
 suites="$(cat <<'EOF'
+bash scripts/test-lane-background.sh
+bash scripts/hooks/tests/tool-paths-gates.test.sh
+bash tests/scripts/foreman-handover.test.sh
 bash scripts/test-ui-taste-gate.sh
 bash scripts/test-lane-done-gh-host.sh
 bash scripts/test-lane-env-lane.sh
@@ -34,7 +36,6 @@ bash scripts/test-lane-signal-notify.sh
 bash scripts/test-lane-signal-delivery.sh
 bash scripts/test-lane-signal-safety.sh
 bash scripts/test-lane-claude-only.sh
-bash scripts/test-lane-background.sh
 bash scripts/test-lane-pr-edit.sh
 bash scripts/test-lane-tdd-permissions.sh
 bash scripts/test-lane-status-main.sh
@@ -52,7 +53,6 @@ bash scripts/test-sync-rule-permissions.sh
 bash tests/scripts/strip-attribution.test.sh
 bash tests/scripts/no-session-rename.test.sh
 bash tests/scripts/alfred-conventions.test.sh
-bash tests/scripts/foreman-handover.test.sh
 bash tests/scripts/sync-workflow-lists.test.sh
 bash tests/scripts/sync-workflow-release.test.sh
 bash tests/scripts/sync-polish.test.sh
@@ -66,25 +66,28 @@ bash tests/scripts/lane-md-advice.test.sh
 bash tests/scripts/copilot-foreman.test.sh
 bash tests/scripts/copilot-foreman-gates.test.sh
 bash tests/scripts/verify-for-lanes.test.sh
-bash scripts/hooks/tests/tool-paths-gates.test.sh
 EOF
 )"
 
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
-pids=() cmds=() i=0
+# At most one suite per CPU: more starves the hooks' 5 s time limits and suites fail.
+max="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+cmds=() i=0
 while IFS= read -r cmd; do
-  $cmd > "$logs/$i.log" 2>&1 < /dev/null &
-  pids+=("$!"); cmds+=("$cmd"); i=$((i + 1))
+  while [[ "$(jobs -rp | wc -l)" -ge "$max" ]]; do sleep 0.2; done
+  { bash -c "$cmd" > "$logs/$i.log" 2>&1 < /dev/null; echo $? > "$logs/$i.rc"; } &
+  cmds+=("$cmd"); i=$((i + 1))
 done <<<"$suites"
+wait
 
 failed=0
-for i in "${!pids[@]}"; do
-  if wait "${pids[$i]}"; then
+for i in "${!cmds[@]}"; do
+  if [[ "$(cat "$logs/$i.rc")" == 0 ]]; then
     echo "ok   ${cmds[$i]}"
   else
     echo "FAIL ${cmds[$i]}"; sed 's/^/  | /' "$logs/$i.log"; failed=$((failed + 1))
   fi
 done
-echo "verify: ${#pids[@]} suites, $failed failed"
+echo "verify: ${#cmds[@]} suites, $failed failed"
 [[ $failed -eq 0 ]]
