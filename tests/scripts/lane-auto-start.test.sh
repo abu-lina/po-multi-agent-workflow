@@ -225,7 +225,7 @@ case "$cmd" in
     printf '❯\n'
     ;;
   send|send-key)
-    echo "REX_SEND_CALLED" >> "${TMPDIR:-/tmp}/rex-send-calls.txt"
+    echo "REX_SEND_CALLED" >> "$(dirname "$0")/rex-send-calls.txt"
     exit 0
     ;;
   *)
@@ -236,7 +236,7 @@ SH
 chmod +x "$stub_dir/rex"
 export PATH="$stub_dir:$PATH"
 mkdir -p "$main_dir/.worktrees"
-send_log="${TMPDIR:-/tmp}/rex-send-calls.txt"
+send_log="$stub_dir/rex-send-calls.txt" # own dir: a shared TMPDIR file races other suites
 rm -f "$send_log"
 (cd "$main_dir" && REX_SESSION="session:foreman-1" REX_BLOCK="block:foreman-1" bash "$LANE_BIN" start 42 test-slug 2>&1) || true
 check "rex send was called (brief was sent)" \

@@ -67,10 +67,8 @@ for c in 'gh pr merge' 'gh pr merge 12 --squash' 'git push --force' \
   check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
 
-# #135 AC1: verify with output redirected to a file is allowed; other trailing text isn't.
-# shortcut: a glob can't keep the redirect target inside the worktree; Claude Code's own
-# working-directory check does that. Not testable here.
-check "#135 AC1: verify may redirect to a file" "$(yes_if allowed 'bash scripts/verify > .verify135.log 2>&1')"
+# #135 AC1: verify takes no trailing text. Real Claude Code still asks before a redirect (#164),
+# so lanes run plain `bash scripts/verify`; this matcher copy can't model that check.
 check "#135 AC1: verify takes no other arguments" "$(yes_if not allowed 'bash scripts/verify --anything')"
 
 # #135 AC2: a lane edits its own PR title or body only through scripts/lane pr-edit
