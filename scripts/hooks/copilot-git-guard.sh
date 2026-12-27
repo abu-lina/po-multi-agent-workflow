@@ -46,7 +46,7 @@ fi
 # catches cd scripts && rm hooks/x; git-dir and git-common-dir catch $(git rev-parse --git-common-dir)/config.
 protected='(scripts/hooks|\.github/hooks|\.github/copilot|\.claude/hooks|\.claude/settings|\.gitconfig|git-dir|git-common-dir|(^|[^a-z0-9_.-])hooks([^a-z0-9_-]|$)|(^|[^a-z0-9_.-])\.git([^a-z0-9_-]|$))'
 case "$tool" in
-  view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch) ;;
+  view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch | skill) ;;
   *) [[ "$args" =~ $protected ]] && deny "touching ${BASH_REMATCH[1]} with $tool" ;;
 esac
 
