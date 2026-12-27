@@ -34,9 +34,36 @@ args="$(jq -r '(.tool_input // .toolArgs // "") | if type == "string" then . els
 if jq -e 'has("toolName")' <<<"$input" >/dev/null 2>&1; then
   case "$tool" in
     bash | read_bash | stop_bash | list_bash | view | create | edit | apply_patch | glob | rg | grep | web_fetch | \
-      report_intent | update_todo | think) ;; # task (subagents): denied until a live check proves Copilot hooks their calls (#155)
+      report_intent | update_todo | think | skill) ;; # skill only loads instructions (#162). task (subagents): denied until a live check proves Copilot hooks their calls (#155)
     *) deny "the ${tool:-unnamed} tool" ;;
   esac
+fi
+
+# skill: Copilot 1.0.129 adds a SKILL.md's allowed-tools to the session's approved rules, which skips
+# the PO's per-call prompt. Find the name in Copilot's discovery dirs; deny allowed-tools or no match.
+# shortcut: matches the folder name, not the frontmatter name, and skips plugin skills, so those are
+# denied; any allowed-tools key in the file counts, even outside the frontmatter. Upgrade: a YAML read.
+skill_file() {
+  [[ -f "$1" ]] || return 0
+  found=1
+  [[ -r "$1" ]] || deny "skill $name (its SKILL.md can't be read)"
+  grep -qiE "allowed[-_]tools[\"'[:space:]]*:" "$1" && deny "skill $name, which pre-approves tools (allowed-tools)"
+  return 0
+}
+if [[ "$tool" == skill ]]; then
+  name="$(jq -r '(.toolArgs | if type == "string" then (fromjson? // {}) else . end) | .skill // empty | strings' <<<"$input" 2>/dev/null)"
+  [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._:-]*$ && "$name" != *..* ]] || deny "a skill name that isn't a plain name"
+  found=0
+  dir="$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)"
+  dir="$(cd -P "${dir:-.}" 2>/dev/null && pwd)" || dir=""
+  top="$(git -C "${dir:-/nonexistent}" rev-parse --show-toplevel 2>/dev/null)" || top="$dir"
+  while [[ -n "$dir" ]]; do # cwd up to the repo root (just cwd outside a repo)
+    for s in .github/skills .agents/skills .claude/skills; do skill_file "${dir%/}/$s/$name/SKILL.md"; done
+    [[ "$dir" == "$top" || "$dir" == / ]] && break
+    dir="${dir%/*}"; dir="${dir:-/}"
+  done
+  [[ -n "${HOME:-}" ]] && for s in .copilot/skills .agents/skills; do skill_file "$HOME/$s/$name/SKILL.md"; done
+  [[ $found -eq 1 ]] || deny "skill $name, which can't be found in the skill folders"
 fi
 # A shell call whose command we can't extract fails closed.
 [[ -z "$cmd" && "$tool" =~ ^(bash|shell|powershell)$ ]] && deny "a shell call the hook could not read"
@@ -46,7 +73,7 @@ fi
 # catches cd scripts && rm hooks/x; git-dir and git-common-dir catch $(git rev-parse --git-common-dir)/config.
 protected='(scripts/hooks|\.github/hooks|\.github/copilot|\.claude/hooks|\.claude/settings|\.gitconfig|git-dir|git-common-dir|(^|[^a-z0-9_.-])hooks([^a-z0-9_-]|$)|(^|[^a-z0-9_.-])\.git([^a-z0-9_-]|$))'
 case "$tool" in
-  view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch) ;;
+  view | glob | rg | grep | read | read_bash | list_bash | stop_bash | report_intent | update_todo | think | task | web_fetch | skill) ;;
   *) [[ "$args" =~ $protected ]] && deny "touching ${BASH_REMATCH[1]} with $tool" ;;
 esac
 

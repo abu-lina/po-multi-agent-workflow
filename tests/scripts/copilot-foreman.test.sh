@@ -145,7 +145,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
 52758cb034b0d77a98862e239b943ad72d83e691 .claude/settings.json
-0f6492fe3c1d714e20d6b46578b2cfef865dd3a9 docs/agents/foreman.md
+bc33c11cdecf707eabeb41e77b0ebd0ec85d224c docs/agents/foreman.md
 PINS
 )"
 now="$(cd "$ROOT" && git ls-files .claude/settings.json .claude/hooks docs/agents/foreman.md | LC_ALL=C sort |
@@ -260,6 +260,46 @@ check "guard: a tool not on the allowlist (write_bash) is denied" \
   "$(denies "$(payload write_bash '{"input":"ls"}')")"
 check "#155: task (subagent) is denied until a live check proves Copilot hooks its calls" \
   "$(denies "$(payload task '{"prompt":"edit src/a.ts"}')")"
+# Skills: Copilot 1.0.129 adds a SKILL.md's allowed-tools to the session's approved rules, so the
+# guard resolves the name in Copilot's discovery dirs and denies a skill that declares them.
+skr="$tmp/skill-repo"; skhome="$tmp/skill-home"; mkdir -p "$skr/sub/dir" "$skhome"
+git -C "$skr" init -q
+mkskill() { mkdir -p "$1/$2"; printf '%s\n' '---' "name: $2" 'description: x' "$3" '---' 'Body.' > "$1/$2/SKILL.md"; }
+mkskill "$skr/.github/skills" plain ''
+mkskill "$skr/.claude/skills" grabby 'allowed-tools: Bash, Write'
+mkskill "$skr/.agents/skills" listy 'Allowed-Tools:'
+mkskill "$skr/sub/.github/skills" nearer ''
+mkskill "$skhome/.copilot/skills" homegrab 'allowed-tools: Bash'
+mkskill "$skhome/.agents/skills" homeplain ''
+mkskill "$skr/.github/skills" twice ''
+mkskill "$skhome/.copilot/skills" twice 'allowed-tools: Bash'
+skp() { jq -nc --arg c "$1" --arg s "$2" '{"timestamp":1,"cwd":$c,"toolName":"skill","toolArgs":({"skill":$s}|tojson)}'; }
+sk_allows() { HOME="$skhome" bash "$GUARD" <<<"$1" >/dev/null 2>&1 && echo 1 || echo 0; }
+sk_denies() { HOME="$skhome" denies "$1"; }
+check "#162 AC1: a repo skill without allowed-tools is allowed, from a subfolder cwd" \
+  "$(sk_allows "$(skp "$skr/sub/dir" plain)")"
+check "#162 AC1: a skill in a .github/skills between cwd and repo root is allowed" \
+  "$(sk_allows "$(skp "$skr/sub/dir" nearer)")"
+check "#162 AC1: a ~/.agents/skills skill without allowed-tools is allowed" \
+  "$(sk_allows "$(skp "$skr" homeplain)")"
+check "#162 AC1: a skill whose SKILL.md declares allowed-tools is denied (it pre-approves tools)" \
+  "$(sk_denies "$(skp "$skr" grabby)")"
+check "#162 AC1: allowed-tools in any case, even empty, is denied" \
+  "$(sk_denies "$(skp "$skr" listy)")"
+check "#162 AC1: a ~/.copilot/skills skill with allowed-tools is denied" \
+  "$(sk_denies "$(skp "$skr" homegrab)")"
+check "#162 AC1: a name found twice is denied if any copy declares allowed-tools" \
+  "$(sk_denies "$(skp "$skr" twice)")"
+check "#162 AC1: a skill name that can't be resolved is denied" \
+  "$(sk_denies "$(skp "$skr" nosuch)")"
+check "#162 AC1: a skill name with a path is denied" \
+  "$(sk_denies "$(skp "$skr/sub/dir" ../../.github/skills/plain)")"
+check "#162 AC1: a skill call with no name is denied" \
+  "$(sk_denies "$(jq -nc --arg c "$skr" '{"cwd":$c,"toolName":"skill","toolArgs":"{}"}')")"
+check "#162 AC3: foreman.md says skills load instructions and allowed-tools skills are denied" \
+  "$(yes_if bash -c 'grep -q "skills load instructions; a skill that pre-approves tools (\`allowed-tools\`) is denied" "$1" && grep -q "\`task\` tool (subagents) stays denied until a live check" "$1"' _ "$ROOT/docs/agents/foreman.md")"
+check "#162 AC2: an unknown tool is still denied" \
+  "$(denies "$(payload made_up_tool '{"x":"y"}')")"
 check "guard: editing scripts/hooks/** is denied" \
   "$(denies "$(payload edit '{"path":"scripts/hooks/copilot-git-guard.sh","old_str":"a","new_str":"b"}')")"
 check "guard: creating in .github/hooks/** is denied" \
