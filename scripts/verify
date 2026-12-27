@@ -69,25 +69,66 @@ bash tests/scripts/verify-for-lanes.test.sh
 EOF
 )"
 
-logs="$(mktemp -d)"
-trap 'rm -rf "$logs"' EXIT
 # At most one suite per CPU: more starves the hooks' 5 s time limits and suites fail.
-max="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-cmds=() i=0
-while IFS= read -r cmd; do
-  while [[ "$(jobs -rp | wc -l)" -ge "$max" ]]; do sleep 0.2; done
-  { bash -c "$cmd" > "$logs/$i.log" 2>&1 < /dev/null; echo $? > "$logs/$i.rc"; } &
-  cmds+=("$cmd"); i=$((i + 1))
-done <<<"$suites"
-wait
+max="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+[[ "$max" =~ ^[1-9][0-9]*$ ]] || max=1
+# A hung suite fails after this many seconds instead of stalling verify past the 10-minute call.
+timeout="${VERIFY_SUITE_TIMEOUT:-420}"
+[[ "$timeout" =~ ^[1-9][0-9]*$ ]] || { echo "verify: VERIFY_SUITE_TIMEOUT must be whole seconds" >&2; exit 2; }
 
-failed=0
-for i in "${!cmds[@]}"; do
-  if [[ "$(cat "$logs/$i.rc")" == 0 ]]; then
-    echo "ok   ${cmds[$i]}"
-  else
-    echo "FAIL ${cmds[$i]}"; sed 's/^/  | /' "$logs/$i.log"; failed=$((failed + 1))
-  fi
-done
+# Runs the command in its own process group and kills the group on timeout, TERM or INT.
+# perl, because macOS has no timeout(1).
+# shellcheck disable=SC2016 # perl code, not shell
+watchdog='
+  my $t = shift; my $p = fork; defined $p or die "fork: $!";
+  if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+  setpgrp($p, $p);
+  my $stop = sub { kill "TERM", -$p; sleep 1; kill "KILL", -$p };
+  $SIG{TERM} = $SIG{INT} = sub { $stop->(); exit 143 };
+  $SIG{ALRM} = sub { print "verify: timed out after $t s\n"; $stop->(); exit 124 };
+  alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);'
+
+logs="$(mktemp -d)"
+pids=() cmds=() reported=() running=0 failed=0 i=0
+cleanup() { # stop suites still running, then drop their logs
+  local p
+  for p in ${pids[@]+"${pids[@]}"}; do pkill -TERM -P "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$logs"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_suite() { # index command; the status goes to a file by rename, so it's whole or missing
+  local rc=0
+  perl -e "$watchdog" "$timeout" bash -c "$2" > "$logs/$1.log" 2>&1 < /dev/null || rc=$?
+  echo "$rc" > "$logs/$1.rc.tmp" && mv "$logs/$1.rc.tmp" "$logs/$1.rc"
+}
+
+report() { # print each finished suite once, as it finishes
+  local j rc live
+  live=" $(jobs -rp | tr '\n' ' ') "
+  for j in "${!pids[@]}"; do
+    [[ -z "${reported[$j]:-}" ]] || continue
+    if [[ ! -f "$logs/$j.rc" && "$live" == *" ${pids[$j]} "* ]]; then continue; fi
+    # Gone without a status file: the job died before writing one, so it counts as failed.
+    rc="$(cat "$logs/$j.rc" 2>/dev/null || echo "no exit status")"
+    reported[j]=1; running=$((running - 1))
+    if [[ "$rc" == 0 ]]; then
+      echo "ok   ${cmds[$j]}"
+    else
+      echo "FAIL ${cmds[$j]} (exit $rc)"; sed 's/^/  | /' "$logs/$j.log" 2>/dev/null || true; failed=$((failed + 1))
+    fi
+  done
+}
+
+while IFS= read -r cmd; do
+  while (( running >= max )); do report; sleep 0.2; done
+  run_suite "$i" "$cmd" &
+  pids+=("$!"); cmds+=("$cmd"); running=$((running + 1)); i=$((i + 1))
+done <<<"$suites"
+while (( running > 0 )); do report; sleep 0.2; done
+
 echo "verify: ${#cmds[@]} suites, $failed failed"
 [[ $failed -eq 0 ]]

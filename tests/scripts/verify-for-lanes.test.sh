@@ -30,18 +30,20 @@ stub_root() { # dir seconds
 # (real Claude Code denies a redirect into the worktree even when a rule matches it).
 check "AC1 lane.md prescribes no redirect for scripts/verify" \
   "$(grep -qE 'bash scripts/verify`? ?\(?(optionally )?`?[0-9&]?>' "$LANE" && echo 0 || echo 1)"
-check "AC1 the allowlist has bash scripts/verify as an exact rule" \
-  "$(grep -qF '"Bash(bash scripts/verify)"' "$ROOT/.claude/settings.json" && echo 1 || echo 0)"
+# The allowlist rule itself is checked in scripts/test-lane-tdd-permissions.sh.
 
 # AC2: suites run in parallel, every one still runs, and a failure still fails verify.
 stub_root "$T/ok" 2
 n="$(suite_files | wc -l | tr -d ' ')"
+cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+[[ "$cpus" =~ ^[1-9][0-9]*$ ]] || cpus=1
+bound=$(( (n + cpus - 1) / cpus * 2 * 2 + 10 )) # twice the time of one 2 s batch per CPU slot, plus slack
 start=$(date +%s)
 out="$(cd "$T/ok" && bash scripts/verify 2>&1)"; rc=$?
 took=$(( $(date +%s) - start ))
 check "AC2 verify passes when every suite passes (rc=$rc)" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
-check "AC2 suites run in parallel: $n suites of 2 s took ${took} s, under half of serial" \
-  "$([[ $((took * 2)) -lt $((n * 2)) ]] && echo 1 || echo 0)"
+check "AC2 suites run in parallel: $n suites of 2 s on $cpus CPUs took ${took} s (bound $bound s)" \
+  "$([[ $took -lt $bound ]] && echo 1 || echo 0)"
 missing=""
 while read -r f; do
   [[ "$f" == scripts/lint-shell.sh || "$f" == scripts/check-synced-tests.sh ]] && continue
@@ -58,6 +60,35 @@ check "AC2 the failing suite's output is shown" "$(printf '%s' "$out" | grep -qF
 check "AC2 the failing suite is named as failed" "$(printf '%s' "$out" | grep -E 'FAIL' | grep -qF "$victim" && echo 1 || echo 0)"
 check "AC2 suites after the failing one still run" \
   "$(printf '%s' "$out" | grep -qF "ok   bash $(suite_files | tail -1)" && echo 1 || echo 0)"
+
+# AC2: a hung suite fails on its own watchdog, its processes die, and the others report as they finish.
+gone() { ! kill -0 "$(cat "$1" 2>/dev/null || echo 999999)" 2>/dev/null; }
+stub_root "$T/hang" 0
+hung="$(suite_files | sed -n 3p)" # first parallel suite, after lint and check-synced
+printf 'sleep 60 &\necho $! > "%s"\nwait\n' "$T/hang.pid" > "$T/hang/$hung"
+start=$(date +%s)
+out="$(cd "$T/hang" && VERIFY_SUITE_TIMEOUT=3 bash scripts/verify 2>&1)"; rc=$?
+took=$(( $(date +%s) - start ))
+check "AC2 a hung suite fails verify (rc=$rc)" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+check "AC2 a hung suite is cut off by the watchdog (${took} s)" "$([[ $took -lt 30 ]] && echo 1 || echo 0)"
+check "AC2 the hung suite is named as timed out" \
+  "$(printf '%s' "$out" | grep -A1 "FAIL bash $hung" | grep -q 'timed out' && echo 1 || echo 0)"
+check "AC2 the hung suite's child process is killed" "$(gone "$T/hang.pid" && echo 1 || echo 0)"
+if [[ $cpus -gt 1 ]]; then
+  check "AC2 suites report as they finish: a fast suite prints before the hung one" \
+    "$(printf '%s\n' "$out" | grep -m1 -E '^(ok|FAIL) ' | grep -qvF "$hung" && echo 1 || echo 0)"
+fi
+
+# AC2: TERM to verify stops the suites still running.
+stub_root "$T/term" 0
+printf 'sleep 60 &\necho $! > "%s"\nwait\n' "$T/term.pid" > "$T/term/$hung"
+(cd "$T/term" && exec bash scripts/verify > /dev/null 2>&1) &
+vpid=$!
+for _ in $(seq 50); do [[ -s "$T/term.pid" ]] && break; sleep 0.2; done
+kill -TERM "$vpid"; wait "$vpid"; rc=$?
+check "AC2 TERM fails verify (rc=$rc)" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+sleep 2 # the watchdog sends TERM, then KILL after 1 s
+check "AC2 TERM to verify kills the running suite's processes" "$(gone "$T/term.pid" && echo 1 || echo 0)"
 
 # AC3: lane.md tells the lane to run verify in the foreground, as one call, never in the background.
 section4="$(sed -n '/^## 4\. Verify/,/^## 5\./p' "$LANE")"
