@@ -670,9 +670,15 @@ perm_matches() {
 for cmd in 'bash scripts/verify' 'gh pr create --draft --title "fix: x" --body-file /tmp/body.md' 'gh pr ready 12'; do
   check "#117 AC1: the allowlist allows: $cmd" "$(yes_if perm_matches allow "$cmd")"
 done
+# #139: merging left the deny list for the role-aware merge gate; a repo under .worktrees/ plays a lane.
+gate_lane="$T/gate/r/.worktrees/117-x"
+git init -q "$gate_lane"
 for cmd in 'gh pr merge' 'gh pr merge 12 --squash'; do
   check "#117 AC1: the allowlist doesn't allow: $cmd" "$(yes_if not perm_matches allow "$cmd")"
-  check "#117 AC1: the denylist denies: $cmd" "$(yes_if perm_matches deny "$cmd")"
+  check "#117 AC1: the merge gate denies a lane: $cmd" \
+    "$(jq -n --arg c "$cmd" '{"tool_name":"Bash","tool_input":{"command":$c}}' |
+      CLAUDE_PROJECT_DIR="$gate_lane" FOREMAN_AGENT='' bash "$SCRIPTS/../.claude/hooks/merge-role-gate.sh" > /dev/null 2>&1
+      [[ $? -eq 2 ]] && echo 1 || echo 0)"
 done
 
 # #117 AC2: claude -p runs without a terminal prompt and stops after LANE_TIMEOUT

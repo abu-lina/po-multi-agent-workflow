@@ -33,6 +33,16 @@ denied() { # some part denied
   while IFS= read -r c; do bash_in deny "$c" && return 0; done < <(parts "$1")
   return 1
 }
+# #139: merging left the deny list (it bound the foreman too) for the role-aware merge gate hook.
+# A lane is a session started under .worktrees/; a throwaway repo there plays one.
+lane_dir="$(mktemp -d)/r/.worktrees/131-x"
+trap 'rm -rf "${lane_dir%/r/.worktrees/131-x}"' EXIT
+git init -q "$lane_dir"
+gate_denies_lane() {
+  jq -n --arg c "$1" '{"tool_name":"Bash","tool_input":{"command":$c}}' |
+    CLAUDE_PROJECT_DIR="$lane_dir" FOREMAN_AGENT='' bash "$ROOT/.claude/hooks/merge-role-gate.sh"
+  [[ $? -eq 2 ]]
+}
 
 # AC1: Edit on a file in the worktree is allowed
 check "AC1: the Edit tool is allowed" "$(yes_if tool_in allow Edit)"
@@ -60,7 +70,11 @@ for c in \
   'gh issue comment 131 --body "Lane #131: done"'; do
   check "AC3: the TDD cycle may run: $c" "$(yes_if allowed "$c")"
 done
-for c in 'gh pr merge' 'gh pr merge 12 --squash' 'git push --force' \
+for c in 'gh pr merge' 'gh pr merge 12 --squash' 'gh pr merge 134'; do
+  check "AC3: a lane stays denied (merge gate, #139): $c" "$(yes_if gate_denies_lane "$c")"
+  check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
+done
+for c in 'git push --force' \
   'git push --force origin fix/131-bg-lane-perms' 'git push -f' 'git push origin main' \
   'git push origin HEAD:main' 'git push -u origin main'; do
   check "AC3: stays denied: $c" "$(yes_if denied "$c")"
@@ -76,7 +90,7 @@ check "#135 AC1: verify takes no other arguments" "$(yes_if not allowed 'bash sc
 for c in 'scripts/lane pr-edit --title "fix(infra): x"' 'scripts/lane pr-edit --body-file .pr-body.md'; do
   check "#135 AC2: may run: $c" "$(yes_if allowed "$c")"
 done
-for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
+for c in 'gh pr close 134' 'gh pr edit 134 --base main' \
   'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main'; do
   check "#135 AC2: stays denied: $c" "$(yes_if denied "$c")"
   check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"
