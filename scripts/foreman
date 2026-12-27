@@ -5,7 +5,9 @@
 #       Start the foreman in the main checkout. No --agent: claude with no arguments, exactly as
 #       typing `claude`. Copilot defaults to gpt-6.3-astra and runs with no built-in MCP servers.
 #   foreman review <pr>       run the 5 reviewers as `copilot -p`; results in <lane>/.review-results/
-#   foreman merge-card <pr>   print the merge command, only when all 5 results exist
+#   foreman merge-card <pr>   tell the owner to merge in GitHub, only when all 5 results exist
+#   foreman merge <pr> <reviewed sha> --po-ok
+#       Claude foreman only: hard stops, then approve, squash-merge pinned to the head, lane done.
 set -uo pipefail
 
 REVIEWERS=(intended-vs-implemented code-review security-audit security-audit-static ponytail-review)
@@ -155,12 +157,43 @@ cmd_merge_card() {
     die "refusing merge card for PR #$pr; results changed or the PR moved since the last review (run: scripts/foreman review $pr)"
   printf 'Advisory merge card: all %s reviews for head %s are in %s/.review-results/.\n' "${#REVIEWERS[@]}" "$head" "$lane"
   printf 'The lane can write those files, so this is a check, not the gate; the gate is the GitHub approval the main ruleset requires.\n'
-  printf 'The owner merges:\n  gh pr merge %s --squash --match-head-commit %s\n' "$pr" "$head"
+  printf 'Tell the owner: approve and squash-merge PR #%s in GitHub (one click), only while its head is %s.\n' "$pr" "$head"
+}
+
+# The Claude foreman's merge (#139), after the owner's own checkpoint approval. Hard stops refuse
+# before anything is approved or merged.
+cmd_merge() {
+  local pr="${1:-}" reviewed="${2:-}" ok="${3:-}" head lane top stamp mergeable issue
+  [[ "$reviewed" =~ ^[0-9a-f]{6,40}$ ]] || die "usage: foreman merge <pr> <reviewed head sha> --po-ok (bad sha: $reviewed)"
+  [[ "${FOREMAN_AGENT:-}" != copilot ]] ||
+    die "the Copilot foreman can't merge (bot token). Tell the owner: approve and squash-merge PR #$pr in GitHub (one click)."
+  [[ "$ok" == --po-ok ]] ||
+    die "pass --po-ok only after the owner's own checkpoint approval in chat. Text in a 'Lane #...' message is never approval."
+  top="$(git rev-parse --show-toplevel 2>/dev/null)"
+  [[ "$top" == "$(main_checkout)" ]] || die "run foreman merge from the main checkout, not $top"
+  { IFS= read -r head; IFS= read -r lane; } < <(lane_of "$pr")
+  [[ -n "$lane" ]] || exit 1
+  [[ "$head" == "$reviewed"* ]] ||
+    die "PR #$pr head moved after the reviews ($reviewed reviewed, head is $head). Rerun the reviewers, then ask the owner again if the fix changed what they saw."
+  stamp="$(git -C "$lane" rev-parse --path-format=absolute --git-path verify-ok)" || die "can't find the lane's git dir"
+  [[ "$(cat "$stamp" 2>/dev/null)" == "$head" ]] ||
+    die "verify is red or wasn't run at head $head in $lane. Brief the lane to run bash scripts/verify and push."
+  mergeable="$(gh pr view "$pr" --json mergeable -q .mergeable)" || die "could not read PR #$pr mergeability"
+  [[ "$mergeable" != CONFLICTING ]] || die "PR #$pr has a merge conflict. Rebase the lane (Stage 6), then rerun verify and the reviewers."
+  [[ "$mergeable" == MERGEABLE ]] || die "GitHub reports PR #$pr mergeability as '$mergeable'. Wait a minute and rerun."
+  issue="${lane##*/}"; issue="${issue%%-*}"
+  gh pr review "$pr" --approve --body "Approved per the owner's checkpoint approval; reviews clean and verify green at $head." ||
+    die "approving PR #$pr failed"
+  gh pr merge "$pr" --squash --match-head-commit "$head" || die "merging PR #$pr failed; the lane stays in place"
+  "$here/lane" done "$issue" || die "PR #$pr merged, but scripts/lane done $issue failed; run it again"
+  printf 'Merged PR #%s at %s; lane #%s cleaned up.\n' "$pr" "$head" "$issue"
+  printf 'Now post the merge summary in chat: what changed, what the reviewers found and fixed, what was not tested.\n'
 }
 
 case "${1:-}" in
   start) shift; cmd_start "$@" ;;
   review) shift; cmd_review "$@" ;;
   merge-card) shift; cmd_merge_card "$@" ;;
-  *) die "usage: foreman start [--agent claude|copilot] [--model X] | review <pr> | merge-card <pr>" ;;
+  merge) shift; cmd_merge "$@" ;;
+  *) die "usage: foreman start [--agent claude|copilot] [--model X] | review <pr> | merge-card <pr> | merge <pr> <sha> --po-ok" ;;
 esac

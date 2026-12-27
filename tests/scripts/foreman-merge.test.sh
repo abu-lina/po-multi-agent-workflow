@@ -30,7 +30,7 @@ case "$*" in
   "pr view 9 --json headRefName"*) echo "feat/9139-x $head false" ;;
   "pr view 9 --json mergeable"*) cat "$LOG_DIR/mergeable" 2>/dev/null || echo MERGEABLE ;;
   "pr review 9 "*) ;;
-  "pr merge 9 "*) [[ -e "$LOG_DIR/merge_fails" ]] && exit 1 ;;
+  "pr merge 9 "*) [[ ! -e "$LOG_DIR/merge_fails" ]] || exit 1 ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 1 ;;
 esac
 STUB
@@ -60,7 +60,8 @@ calls() { cat "$log/calls" 2>/dev/null; }
 reset
 out="$(merge 9 aaa111 --po-ok)"; rc=$?
 c="$(calls)"
-check "AC1: foreman merge succeeds after the owner's approval and clean reviews (rc=$rc)" "$(yes_if test "$rc" -eq 0)"
+check "AC1: foreman merge succeeds after the owner's approval and clean reviews (rc=$rc)" \
+  "$([[ $rc -eq 0 ]] && echo 1 || { echo "$out" >&2; echo 0; })"
 check "AC1: the foreman approves the PR on GitHub" "$(yes_if grep -q '^gh pr review 9 --approve' <<<"$c")"
 check "AC1: the foreman squash-merges pinned to the reviewed head" \
   "$(yes_if grep -qx 'gh pr merge 9 --squash --match-head-commit aaa111' <<<"$c")"

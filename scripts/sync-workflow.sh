@@ -48,6 +48,7 @@ SYNC_FILES=(
   scripts/lane.sh
   scripts/review-bundle
   scripts/foreman-handover
+  scripts/foreman
   scripts/advisor
   .claude/settings.json
   .claude/hooks/fixed-proof-gate.sh
@@ -64,6 +65,7 @@ SYNC_FILES=(
   .claude/hooks/lib/tool-paths.sh
   scripts/hooks/tests/tool-paths-gates.test.sh
   scripts/hooks/lane-signal-notify.sh
+  scripts/hooks/merge-role-gate.sh
   scripts/sync-workflow.sh
   reference/operate.md
   reference/polish.md

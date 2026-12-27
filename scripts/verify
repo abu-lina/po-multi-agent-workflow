@@ -15,6 +15,9 @@
 set -euo pipefail
 # A background lane's runner exports this; tests must not see it (#73).
 unset LANE_RUNNER
+# Green-at-commit stamp for scripts/foreman merge (#139): removed now, written only when all pass.
+stamp="$(git rev-parse --path-format=absolute --git-path verify-ok)"
+rm -f "$stamp"
 
 bash scripts/lint-shell.sh
 bash scripts/check-synced-tests.sh
@@ -132,3 +135,5 @@ while (( running > 0 )); do report; sleep 0.2; done
 
 echo "verify: ${#cmds[@]} suites, $failed failed"
 [[ $failed -eq 0 ]]
+# shortcut: untracked files don't block the stamp (.env.lane is untracked); commit new files first.
+if git diff --quiet HEAD --; then git rev-parse HEAD > "$stamp"; else echo "verify: uncommitted changes, so no green stamp for foreman merge"; fi
