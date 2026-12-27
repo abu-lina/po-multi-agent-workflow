@@ -23,7 +23,7 @@ not_yours="only the Claude foreman merges, after the owner's checkpoint approval
 
 # One simple command per line; quotes, backslashes, $ and braces dropped so bash -c "gh pr merge"
 # reads as plain words.
-segs="$(printf '%s\n' "$cmd" | tr '[:upper:]' '[:lower:]' | tr -d "\"'\\\\\$}{," | tr ';&|()`' '\n\n\n\n\n\n')"
+segs="$(printf '%s\n' "$cmd" | tr '[:upper:]' '[:lower:]' | tr -d "\"'\\\\\$}{," | tr ';&|()`' '[\n*]')"
 while IFS= read -r seg; do
   read -ra w <<<"$seg" || true
   n=${#w[@]}
