@@ -196,8 +196,9 @@ check "AC3: a hung reviewer is stopped by the per-reviewer timeout and review fa
 # --- AC4: merge card refuses until all 5 results exist ---------------------------------------
 run "$repo" review 9 > /dev/null
 out="$(run "$repo" merge-card 9)"; rc=$?
-check "AC4: with all 5 results merge-card prints the merge command pinned to the reviewed head" \
-  "$(yes_if bash -c '[[ $2 -eq 0 && "$1" == *"gh pr merge 9 --squash --match-head-commit aaa111"* ]]' _ "$out" "$rc")"
+# #139: in Copilot mode the owner approves and merges with one click in GitHub; nothing to paste.
+check "AC4: with all 5 results merge-card tells the owner to approve and merge in GitHub at the reviewed head" \
+  "$(yes_if bash -c '[[ $2 -eq 0 && "$1" == *GitHub* && "$1" == *aaa111* && "$1" != *"gh pr merge"* ]]' _ "$out" "$rc")"
 check "AC4: the merge card says it is advisory and GitHub approval is the gate" \
   "$(yes_if bash -c '[[ "$1" == *[Aa]dvisory* && "$1" == *approv* ]]' _ "$out")"
 COPILOT_NO_MARKER=1 run "$repo" review 9 > /dev/null
