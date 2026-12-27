@@ -15,7 +15,9 @@ hits() { grep -rniE 'rebas' "$ROOT/AGENTS.md" "$ROOT/docs/agents/" | grep -viE '
 # AC1
 check "AC1: AGENTS.md allows only the foreman to rebase and push with --force-with-lease" "$(yes_if grep -qE 'Only the foreman may rebase.*--force-with-lease' "$ROOT/AGENTS.md")"
 check "AC1: AGENTS.md still bans plain --force and pushing main" "$(f AGENTS.md | grep -qE 'never `--force`' && echo 1 || echo 0)"
-check "AC1: AGENTS.md keeps 'The owner merges, one PR at a time'" "$(yes_if grep -qF 'The owner merges, one PR at a time' "$ROOT/AGENTS.md")"
+# #139 replaced "The owner merges" with the foreman merging after the owner's checkpoint approval.
+check "AC1: AGENTS.md keeps one merge at a time (foreman merges after the owner's checkpoint approval, #139)" \
+  "$(yes_if grep -qF "foreman merges after the owner's checkpoint approval, one PR at a time" "$ROOT/AGENTS.md")"
 # AC2
 check "AC2: Stage 6 says rebase only idle lanes" "$(stage6 | grep -qiE 'idle' && stage6 | grep -qiE 'handoff, checkpoint or blocked' && echo 1 || echo 0)"
 check "AC2: Stage 6 has the abort-and-brief conflict flow" "$(stage6 | grep -qF 'git rebase --abort' && stage6 | grep -qiE 'brief' && echo 1 || echo 0)"

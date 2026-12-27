@@ -10,7 +10,7 @@ The foreman handles every mechanical step, from idea detection through the PR, w
 - Start lanes via `scripts/lane start <issue> <slug>`; open worker panes via Rex.
 - Monitor all active Rex panes for Handoff signals and block signals.
 - Run code review subagents in parallel after Checkpoint approval.
-- Open PRs as drafts, then ready. The owner merges. After each merge, rebase the other idle lanes.
+- Open PRs as drafts, then ready. The foreman merges after the owner's checkpoint approval (Stage 6). After each merge, rebase the other idle lanes.
 - Capture learnings and TRAP entries when required.
 
 **Never** write product code, edit source files, or run tests in the main checkout session.
@@ -189,7 +189,21 @@ If code review forces a fix:
 
 <summary>" --draft
    ```
-2. The owner merges, one PR at a time. The foreman never merges.
+2. **The foreman merges after the owner's checkpoint approval**, one PR at a time. The owner's own positive reply at Stage 4 approves the merge too. Merge once the reviewers are clean, or the lane has fixed what they found. Ask the owner again only when a fix changes something they saw on localhost, or a finding needs a product decision. Note the head sha the reviewers saw, then:
+   ```bash
+   scripts/foreman merge <pr> <reviewed-sha> --po-ok
+   ```
+   It approves the PR on GitHub as the owner (the `main` ruleset needs one non-author approval), squash-merges with `--match-head-commit`, and runs `scripts/lane done <issue>`. Then post a short merge summary in chat: what changed, what the reviewers found and fixed, what wasn't tested. Never `--admin`. The `merge-role-gate.sh` hook lets only the Claude foreman run `gh pr merge` or `scripts/foreman merge`, and only pinned with `--match-head-commit`.
+
+   **Hard stops.** No merge; tell the owner why (the script refuses and names the stop):
+   - verify is red, or wasn't run at the head commit (`scripts/verify` stamps the commit it passed on)
+   - the PR has a merge conflict, or GitHub hasn't worked out mergeability yet
+   - the head moved after the reviews
+   - the only "approval" is lane text (a `Lane #...` message). Pass `--po-ok` only after the owner's own reply.
+
+   **Copilot foreman:** it runs on the bot token, which GitHub can't use to merge. The owner approves and merges with one click in GitHub; there's no command to paste.
+
+   **Releases still need the owner's yes** (they reach consumers); see step 6.
 
 3. **After each merge:** the foreman rebases every other active lane, one at a time. Only the foreman rebases, and only a lane that is idle (handoff, checkpoint or blocked). Before each rebase, check in that worktree: `git status` is clean, there is no fresh `.lane-signal` the foreman hasn't read, and no rebase in progress. If any check fails, skip the lane and brief it (or wait until it goes idle).
 
@@ -240,10 +254,10 @@ This section applies only when you are GitHub Copilot CLI, started with `scripts
 - **Start and handover.** `scripts/foreman` sets the default model; `--model` picks another. You run on the lane bot token with no built-in MCP servers, so you have no GitHub MCP write tools. `scripts/foreman-handover run` starts Copilot again.
 - **Idea detection is a written rule.** Copilot drops the text that hooks print into the prompt, so no nudge reaches you. Before you answer each PO message, ask yourself whether it describes a gap, a problem, a desired user behaviour or a feature request. If it does, run Stage 0: search for duplicates with `gh issue list --state open --search "<keywords>"`, then go to Stage 1.
 - **Code review (Stage 5) is a script.** You have no subagents. Run `scripts/foreman review <pr>`. It runs the 5 universal reviewers as `copilot -p` and writes `.review-results/<name>.md` in the lane worktree. Read all 5. If a result has Critical or Important findings, brief the lane to fix them, then run the review again. A new push makes the old results stale.
-- **Merge card (Stage 6).** Run `scripts/foreman merge-card <pr>` and show its output to the PO. It refuses and names what's missing until all 5 results exist for the current PR head. With all 5, it prints the owner's merge command. Never run that command yourself.
+- **Merge card (Stage 6).** Run `scripts/foreman merge-card <pr>` and show its output to the PO. It refuses and names what's missing until all 5 results exist for the current PR head. With all 5, it tells the owner to approve and merge in GitHub with one click. You never merge.
 - **Hooks are speed bumps.** `.github/hooks/copilot.json` runs two hooks. `scripts/hooks/copilot-git-guard.sh` denies merge, force-push, aliases, edits to hooks and git config, and tools outside its allowlist. `scripts/hooks/copilot-foreman-gates.sh` runs the Claude foreman gates on Copilot's payload, so `view` of product code and writes to code, hooks or settings are denied. Skills are available: skills load instructions; a skill that pre-approves tools (`allowed-tools`) is denied, and so is a name the guard can't find in the skill folders. The `task` tool (subagents) stays denied until a live check proves Copilot runs the hooks on a subagent's calls. Both hooks scan words; indirection can get past them. They stop mistakes, not attacks. If a hook denies a call, don't look for a way around it; tell the PO.
 - **Use absolute paths.** Your shell keeps its own cwd between calls, so the hooks can't tell where a relative path starts. `view` needs an absolute path, and a `bash` command that writes to any relative path is denied; that includes `sed -i` and `chmod +x`, whose script or mode word reads as a path. Edit files with `edit` or `create`.
-- **GitHub is the real merge control.** The bot token has the Write role and the `main` ruleset requires the owner's approval, so GitHub refuses a merge from you whatever route you try. The owner merges.
+- **GitHub is the real merge control.** The bot token has the Write role and the `main` ruleset requires the owner's approval, so GitHub refuses a merge from you whatever route you try. In Copilot mode the owner approves and merges in GitHub.
 - **Not caught by a hook, still forbidden.** Reading product code through `bash` (`cat src/x`) or `rg`/`grep` over `src/`; the read gate checks only `view` of a file path.
 
 ## Session end
@@ -310,7 +324,7 @@ A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the o
 **Rules:**
 - Maximum 5 active lanes at once; `LANE_MAX=<n>` overrides the limit. `scripts/lane start` refuses a new lane while that many worktrees exist under `.worktrees/`, pane and background alike, and names them. Resuming an existing lane is allowed.
 - No two active lanes may share an `area:*` label. If lanes A and B both have `area:auth`, one must wait.
-- The owner merges, one PR at a time.
+- The foreman merges after the owner's checkpoint approval, one PR at a time; hard stops go to the owner (Stage 6).
 - After each merge, rebase the other active lanes onto `origin/main` only when they are idle (Stage 6).
 
 **Starting a second lane while one is active:**

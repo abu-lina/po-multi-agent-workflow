@@ -53,7 +53,7 @@ cmd_start() {
       [[ -n "$prompt_file" ]] && args+=(-i "$prompt")
       # PO decision (#152): the Copilot foreman runs on the lane bot token, like a lane, never the
       # owner's login. No token, or an unreadable one, refuses. lane.sh is tracked code, not agent-written.
-      # shellcheck source=lane.sh
+      # shellcheck source=./scripts/lane.sh
       source "$here/lane.sh" || die "can't load scripts/lane.sh"
       LANE_REQUIRE_BOT=1 _lane_bot_check || die "the Copilot foreman needs the lane bot token; the owner runs scripts/lane token"
       LANE_REQUIRE_BOT=1 _lane_bot_export || die "could not read the lane bot token; run scripts/lane token --check"
@@ -185,7 +185,7 @@ cmd_merge() {
   gh pr review "$pr" --approve --body "Approved per the owner's checkpoint approval; reviews clean and verify green at $head." ||
     die "approving PR #$pr failed"
   gh pr merge "$pr" --squash --match-head-commit "$head" || die "merging PR #$pr failed; the lane stays in place"
-  "$here/lane" done "$issue" || die "PR #$pr merged, but scripts/lane done $issue failed; run it again"
+  "$here/lane" "done" "$issue" || die "PR #$pr merged, but scripts/lane done $issue failed; run it again"
   printf 'Merged PR #%s at %s; lane #%s cleaned up.\n' "$pr" "$head" "$issue"
   printf 'Now post the merge summary in chat: what changed, what the reviewers found and fixed, what was not tested.\n'
 }
