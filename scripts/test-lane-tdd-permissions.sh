@@ -60,7 +60,11 @@ for c in \
   'gh issue comment 131 --body "Lane #131: done"'; do
   check "AC3: the TDD cycle may run: $c" "$(yes_if allowed "$c")"
 done
-for c in 'gh pr merge' 'gh pr merge 12 --squash' 'git push --force' \
+# #139: the merge gate hook denies merging (tests/scripts/foreman-merge.test.sh); here, not allowlisted.
+for c in 'gh pr merge' 'gh pr merge 12 --squash' 'gh pr merge 134'; do
+  check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
+done
+for c in 'git push --force' \
   'git push --force origin fix/131-bg-lane-perms' 'git push -f' 'git push origin main' \
   'git push origin HEAD:main' 'git push -u origin main'; do
   check "AC3: stays denied: $c" "$(yes_if denied "$c")"
@@ -76,7 +80,7 @@ check "#135 AC1: verify takes no other arguments" "$(yes_if not allowed 'bash sc
 for c in 'scripts/lane pr-edit --title "fix(infra): x"' 'scripts/lane pr-edit --body-file .pr-body.md'; do
   check "#135 AC2: may run: $c" "$(yes_if allowed "$c")"
 done
-for c in 'gh pr merge 134' 'gh pr close 134' 'gh pr edit 134 --base main' \
+for c in 'gh pr close 134' 'gh pr edit 134 --base main' \
   'gh pr edit 134 --title x --base main' 'gh pr edit 134 --title x -B main'; do
   check "#135 AC2: stays denied: $c" "$(yes_if denied "$c")"
   check "#135 AC2: isn't allowed: $c" "$(yes_if not allowed "$c")"

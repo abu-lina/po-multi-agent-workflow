@@ -48,6 +48,7 @@ SYNC_FILES=(
   scripts/lane.sh
   scripts/review-bundle
   scripts/foreman-handover
+  scripts/foreman
   scripts/advisor
   .claude/settings.json
   .claude/hooks/fixed-proof-gate.sh
@@ -61,7 +62,9 @@ SYNC_FILES=(
   .claude/hooks/no-session-rename.sh
   .claude/hooks/foreman-no-code-gate.sh
   .claude/hooks/foreman-no-read-src-gate.sh
+  .claude/hooks/merge-role-gate.sh
   .claude/hooks/lib/tool-paths.sh
+  .claude/hooks/lib/gh-git-scan.sh
   scripts/hooks/tests/tool-paths-gates.test.sh
   scripts/hooks/lane-signal-notify.sh
   scripts/sync-workflow.sh

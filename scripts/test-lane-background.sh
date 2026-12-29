@@ -670,9 +670,9 @@ perm_matches() {
 for cmd in 'bash scripts/verify' 'gh pr create --draft --title "fix: x" --body-file /tmp/body.md' 'gh pr ready 12'; do
   check "#117 AC1: the allowlist allows: $cmd" "$(yes_if perm_matches allow "$cmd")"
 done
+# #139: the merge gate hook denies merging (tests/scripts/foreman-merge.test.sh); here, not allowlisted.
 for cmd in 'gh pr merge' 'gh pr merge 12 --squash'; do
   check "#117 AC1: the allowlist doesn't allow: $cmd" "$(yes_if not perm_matches allow "$cmd")"
-  check "#117 AC1: the denylist denies: $cmd" "$(yes_if perm_matches deny "$cmd")"
 done
 
 # #117 AC2: claude -p runs without a terminal prompt and stops after LANE_TIMEOUT
