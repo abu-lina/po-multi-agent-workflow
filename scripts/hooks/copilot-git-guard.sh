@@ -83,6 +83,6 @@ lib="$(dirname "${BASH_SOURCE[0]}")/../../.claude/hooks/lib/gh-git-scan.sh"
 # shellcheck source=/dev/null # linted on its own in .claude/hooks/lib/
 source "$lib"
 while read -r finding word; do
-  [[ -z "$finding" ]] || deny "$finding${word:+ $word}"
+  [[ -z "$finding" ]] || deny "${finding//-/ }${word:+ $word}" # gh-pr-merge reads as gh pr merge
 done < <(gh_git_scan "$cmd")
 exit 0
