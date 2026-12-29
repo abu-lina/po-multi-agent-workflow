@@ -33,16 +33,6 @@ denied() { # some part denied
   while IFS= read -r c; do bash_in deny "$c" && return 0; done < <(parts "$1")
   return 1
 }
-# #139: merging left the deny list (it bound the foreman too) for the role-aware merge gate hook.
-# A lane is a session started under .worktrees/; a throwaway repo there plays one.
-lane_dir="$(mktemp -d)/r/.worktrees/131-x"
-trap 'rm -rf "${lane_dir%/r/.worktrees/131-x}"' EXIT
-git init -q "$lane_dir"
-gate_denies_lane() {
-  jq -n --arg c "$1" '{"tool_name":"Bash","tool_input":{"command":$c}}' |
-    CLAUDE_PROJECT_DIR="$lane_dir" FOREMAN_AGENT='' bash "$ROOT/.claude/hooks/merge-role-gate.sh"
-  [[ $? -eq 2 ]]
-}
 
 # AC1: Edit on a file in the worktree is allowed
 check "AC1: the Edit tool is allowed" "$(yes_if tool_in allow Edit)"
@@ -70,8 +60,8 @@ for c in \
   'gh issue comment 131 --body "Lane #131: done"'; do
   check "AC3: the TDD cycle may run: $c" "$(yes_if allowed "$c")"
 done
+# #139: the merge gate hook denies merging (tests/scripts/foreman-merge.test.sh); here, not allowlisted.
 for c in 'gh pr merge' 'gh pr merge 12 --squash' 'gh pr merge 134'; do
-  check "AC3: a lane stays denied (merge gate, #139): $c" "$(yes_if gate_denies_lane "$c")"
   check "AC3: isn't allowed: $c" "$(yes_if not allowed "$c")"
 done
 for c in 'git push --force' \

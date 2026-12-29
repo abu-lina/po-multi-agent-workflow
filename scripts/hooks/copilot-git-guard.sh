@@ -5,13 +5,12 @@
 # JSON string) or Claude's (tool_input). Deny: deny JSON on stdout and exit 2.
 # A speed bump against mistakes, not the control: GitHub credentials and the `main` ruleset stop
 # merges and pushes to main (PO decision on #152).
-# shortcut: a word scan, not a shell parser; quotes are dropped, so the words inside an echo or a
-# commit message can false-block. A false block beats a merge. Variables and eval aren't followed.
-# Upgrade: a real parser.
+# The gh/git words come from .claude/hooks/lib/gh-git-scan.sh, shared with merge-role-gate.sh (#139);
+# its shortcut note applies here. A false block beats a merge.
 set -uo pipefail
 
 deny() {
-  jq -nc --arg r "COPILOT GUARD: $1 is not allowed. The owner merges; only the foreman force-pushes, with --force-with-lease." \
+  jq -nc --arg r "COPILOT GUARD: $1 is not allowed. Only the Claude foreman merges; only the foreman force-pushes, with --force-with-lease." \
     '{"permissionDecision":"deny","permissionDecisionReason":$r}' 2>/dev/null ||
     echo '{"permissionDecision":"deny","permissionDecisionReason":"COPILOT GUARD: denied"}'
   echo "COPILOT GUARD: $1 denied" >&2
@@ -77,83 +76,13 @@ case "$tool" in
   *) [[ "$args" =~ $protected ]] && deny "touching ${BASH_REMATCH[1]} with $tool" ;;
 esac
 
-# One simple command per line. Quotes, backslashes, $ and brace-expansion chars are dropped so
-# bash -c "git push -f", $'--force' and {-f,} are seen as plain words.
-segs="$(printf '%s\n' "$cmd" | tr -d "\"'\\\\\$}{," | tr ';&|()`' '[\n*]')"
-# GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_PARAMETERS and GIT_CONFIG_GLOBAL can define aliases.
-[[ "$cmd" == *git_config_* ]] && deny "GIT_CONFIG_* variables"
-# The segment split above cuts $(...), backticks and pipes off the git/gh words, so arguments built
-# that way (git push x $(echo --force), echo -f | xargs git push) are never seen. Deny the forms.
-word_re='(^|[^a-z0-9_.-])(git|gh)([^a-z0-9_-]|$)'
-if [[ "$cmd" =~ $word_re ]] && [[ "$cmd" == *\$\(* || "$cmd" == *\`* || "$cmd" =~ (^|[^a-z0-9_-])xargs([^a-z0-9_-]|$) ]]; then
-  deny 'command substitution or xargs next to git/gh'
-fi
-
-check_push() { # words after "push"; git takes unique prefixes, so --forc, --mirr and --dele count
-  local w
-  for w in "$@"; do
-    case "$w" in
-      --force-with-lease* | --force-if-includes | --follow-tags | --dry-run) ;;
-      --f* | --mi* | --d* | +* | :*) deny "git push $w" ;; # :branch deletes it
-      --*) ;;
-      -*[fd]*) deny "git push $w" ;;
-    esac
-  done
-}
-check_cfg() { # a config value can carry a push refspec, alias a forbidden command or include a file that does
-  case "$1" in alias.* | remote.*.push* | remote.*.mirror* | include.* | includeif.*) deny "git config $1" ;; esac
-}
-
-while IFS= read -r seg; do
-  read -ra words <<<"$seg" || true
-  n=${#words[@]}
-  for ((i = 0; i < n; i++)); do
-    case "${words[$i]##*/}" in
-      git)
-        j=$((i + 1))
-        while [[ $j -lt $n && "${words[$j]}" == -* ]]; do
-          case "${words[$j]}" in
-            -c | --config-env) check_cfg "${words[$((j + 1))]:-}"; j=$((j + 2)) ;; # -c is also -C, lowered
-            -c?*) check_cfg "${words[$j]#-c}"; j=$((j + 1)) ;;
-            --config-env=*) check_cfg "${words[$j]#--config-env=}"; j=$((j + 1)) ;;
-            --git-dir | --work-tree | --namespace) j=$((j + 2)) ;;
-            *) j=$((j + 1)) ;;
-          esac
-        done
-        case "${words[$j]:-}" in
-          push) check_push "${words[@]:$((j + 1))}" ;;
-          config) for w in "${words[@]:$((j + 1))}"; do check_cfg "$w"; done ;;
-        esac ;;
-      gh)
-        j=$((i + 1))
-        while [[ $j -lt $n && "${words[$j]}" == -* ]]; do
-          case "${words[$j]}" in -r | --repo) j=$((j + 2)) ;; *) j=$((j + 1)) ;; esac
-        done
-        case "${words[$j]:-}" in
-          pr)
-            k=$((j + 1)) # gh accepts -R after pr too
-            while [[ $k -lt $n && "${words[$k]}" == -* ]]; do
-              case "${words[$k]}" in -r | --repo) k=$((k + 2)) ;; *) k=$((k + 1)) ;; esac
-            done
-            [[ "${words[$k]:-}" == merge ]] && deny "gh pr merge" ;;
-          alias)
-            [[ "${words[$((j + 1))]:-}" =~ ^(set|import)$ ]] && deny "gh alias ${words[$((j + 1))]}" ;;
-          api)
-            # The whole command: a GraphQL query's ( splits the mutation name into another segment.
-            [[ "$cmd" == *mergepullrequest* || "$cmd" == *enablepullrequestautomerge* ]] && deny "gh api with a merge mutation"
-            for w in "${words[@]:$j}"; do
-              case "$w" in
-                */merge | */merge\?* | */merges | */merges\?* | *mergepullrequest* | *enablepullrequestautomerge*) deny "gh api $w" ;;
-              esac
-            done
-            # A query from a file (-F query=@x, --input x) can't be scanned.
-            if [[ "${words[$((j + 1))]:-}" == graphql ]]; then
-              for w in "${words[@]:$j}"; do
-                case "$w" in --input* | *=@* | @*) deny "gh api graphql $w (query from a file)" ;; esac
-              done
-            fi ;;
-        esac ;;
-    esac
-  done
-done <<<"$segs"
+# Every finding of the shared gh/git scan is denied here. The lib sits in .claude/hooks/lib/, which
+# agents can't write; never source a lane-writable copy.
+lib="$(dirname "${BASH_SOURCE[0]}")/../../.claude/hooks/lib/gh-git-scan.sh"
+[[ -f "$lib" ]] || deny "any command while $lib is missing"
+# shellcheck source=/dev/null # linted on its own in .claude/hooks/lib/
+source "$lib"
+while read -r finding word; do
+  [[ -z "$finding" ]] || deny "$finding${word:+ $word}"
+done < <(gh_git_scan "$cmd")
 exit 0

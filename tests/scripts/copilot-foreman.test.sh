@@ -18,6 +18,13 @@ unset GIT_DIR GIT_WORK_TREE FOREMAN_AGENT FOREMAN_MODEL GH_TOKEN GIT_CONFIG_COUN
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tmp="$(cd -P "$tmp" && pwd)"
+# Staging (#139, until the owner moves the scan lib into .claude/hooks/lib/): run the guard in the
+# final layout. Remove this block once scripts/hooks/lib/ is gone.
+if [[ -f "$ROOT/scripts/hooks/lib/gh-git-scan.sh" ]]; then
+  mkdir -p "$tmp/stage/scripts/hooks" "$tmp/stage/.claude/hooks/lib"
+  cp "$GUARD" "$tmp/stage/scripts/hooks/" && cp "$ROOT/scripts/hooks/lib/gh-git-scan.sh" "$tmp/stage/.claude/hooks/lib/"
+  GUARD="$tmp/stage/scripts/hooks/copilot-git-guard.sh"
+fi
 
 # --- fixture: main checkout + one lane worktree, stubs log what they were called with -------
 bin="$tmp/bin"; log="$tmp/log"; mkdir -p "$bin" "$log"
@@ -136,8 +143,9 @@ pins="$(cat <<'PINS'
 ff4d4f5c4073ac909cd140db7d48791606e3b4c3 .claude/hooks/foreman-no-code-gate.sh
 17f22a8507b90b15c40373162773e2c044ef2eee .claude/hooks/foreman-no-read-src-gate.sh
 792f122bf716cb9a9de48bbe156f62d313b8b968 .claude/hooks/idea-detection-nudge.sh
+ef8f9d86396d20da39fb682f1d91a1a234204808 .claude/hooks/lib/gh-git-scan.sh
 6ceef6b46bd94f990b7da31cbd08bc805c10551e .claude/hooks/lib/tool-paths.sh
-c2e93fba842cf22d25727b121b62e8e1ece0934a .claude/hooks/merge-role-gate.sh
+5cf20e2f33e38f9f759946a67ffc1a176d1346b2 .claude/hooks/merge-role-gate.sh
 3bbb66d16e5f3007a4bd0a079f94e1a581bc0e8d .claude/hooks/no-session-rename.sh
 f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 976fa9014aaca7758ae63011606ac0798bc1cde1 .claude/hooks/post-write-check.sh
@@ -146,7 +154,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
 586f52f90e6eafcfd6dd624b15590ccbd246090c .claude/settings.json
-a738e71740b3aa828541f47a207508518126b3be docs/agents/foreman.md
+d18c00d9690792061141f45e3a0bbb58a68d919c docs/agents/foreman.md
 PINS
 )"
 now="$(cd "$ROOT" && git ls-files .claude/settings.json .claude/hooks docs/agents/foreman.md | LC_ALL=C sort |
