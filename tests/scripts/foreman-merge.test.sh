@@ -18,16 +18,6 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tmp="$(cd -P "$tmp" && pwd)"
 
-# Staging (until the owner moves them into .claude/hooks/): test the staged gate and lib in the
-# final layout. Remove this block once scripts/hooks/lib/ is gone.
-if [[ -f "$ROOT/scripts/hooks/lib/gh-git-scan.sh" ]]; then
-  mkdir -p "$tmp/stage/scripts/hooks" "$tmp/stage/.claude/hooks/lib"
-  cp "$ROOT/scripts/hooks/merge-role-gate.sh" "$tmp/stage/.claude/hooks/"
-  cp "$ROOT/scripts/hooks/lib/gh-git-scan.sh" "$tmp/stage/.claude/hooks/lib/"
-  cp "$GUARD" "$tmp/stage/scripts/hooks/"
-  HOOK="$tmp/stage/.claude/hooks/merge-role-gate.sh" GUARD="$tmp/stage/scripts/hooks/copilot-git-guard.sh"
-fi
-
 # --- fixture: main checkout + one lane worktree with real commits ------------------------------
 bin="$tmp/bin"; log="$tmp/log"; mkdir -p "$bin" "$log"
 export LOG_DIR="$log"

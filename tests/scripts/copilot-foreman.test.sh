@@ -18,13 +18,6 @@ unset GIT_DIR GIT_WORK_TREE FOREMAN_AGENT FOREMAN_MODEL GH_TOKEN GIT_CONFIG_COUN
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tmp="$(cd -P "$tmp" && pwd)"
-# Staging (#139, until the owner moves the scan lib into .claude/hooks/lib/): run the guard in the
-# final layout. Remove this block once scripts/hooks/lib/ is gone.
-if [[ -f "$ROOT/scripts/hooks/lib/gh-git-scan.sh" ]]; then
-  mkdir -p "$tmp/stage/scripts/hooks" "$tmp/stage/.claude/hooks/lib"
-  cp "$GUARD" "$tmp/stage/scripts/hooks/" && cp "$ROOT/scripts/hooks/lib/gh-git-scan.sh" "$tmp/stage/.claude/hooks/lib/"
-  GUARD="$tmp/stage/scripts/hooks/copilot-git-guard.sh"
-fi
 
 # --- fixture: main checkout + one lane worktree, stubs log what they were called with -------
 bin="$tmp/bin"; log="$tmp/log"; mkdir -p "$bin" "$log"
