@@ -366,27 +366,30 @@ cmd_restart() {
     # shellcheck disable=SC2034 # read by the EXIT trap string set above
     keep=1
     start="type /clear, then paste the handover text as the first message"
-    until cleared "$session" "$block" "$pid"; do
-      if (( i >= tries )); then
-        fail "clear old conversation (not cleared after $tries tries); no comment posted; run scripts/foreman-handover run again, or $start; handover text: $file"
-      fi
+    # Send before the first check: an idle old screen whose run line scrolled or folded away looks cleared.
+    while :; do
       if (( i % 10 == 0 )) && ! type_line "$session" "$block" "/clear"; then
         fail "clear old conversation (rex send failed); no comment posted; run scripts/foreman-handover run again, or $start; handover text: $file"
       fi
       sleep "$delay"
       i=$((i + 1))
+      cleared "$session" "$block" "$pid" && break
+      if (( i >= tries )); then
+        fail "clear old conversation (not cleared after $tries tries); no comment posted; run scripts/foreman-handover run again, or $start; handover text: $file"
+      fi
+    done
+  else
+    while kill -0 "$pid" 2>/dev/null; do
+      if (( i >= tries )); then
+        fail "close old claude (still running after $tries tries); nothing closed, no comment posted; run scripts/foreman-handover run again"
+      fi
+      if (( i % 10 == 0 )) && ! type_line "$session" "$block" "/exit"; then
+        fail "close old claude (rex send failed); nothing closed, no comment posted; run scripts/foreman-handover run again"
+      fi
+      sleep "$delay"
+      i=$((i + 1))
     done
   fi
-  while [[ "$mode" == restart ]] && kill -0 "$pid" 2>/dev/null; do
-    if (( i >= tries )); then
-      fail "close old claude (still running after $tries tries); nothing closed, no comment posted; run scripts/foreman-handover run again"
-    fi
-    if (( i % 10 == 0 )) && ! type_line "$session" "$block" "/exit"; then
-      fail "close old claude (rex send failed); nothing closed, no comment posted; run scripts/foreman-handover run again"
-    fi
-    sleep "$delay"
-    i=$((i + 1))
-  done
 
   # The comment starts the next session's merge count, so it waits until the old conversation is gone.
   # shellcheck disable=SC2034 # read by the EXIT trap string set above
@@ -395,9 +398,9 @@ cmd_restart() {
     fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "sed '1,/^\$/d' %q | gh issue comment %s --body-file -" "$file" "$issue"); next: $start; handover text: $file"
 
   if [[ "$mode" == clear ]]; then
-    # Text from gh/git went through clean, so the only newlines are the file's own: claude's
-    # input box takes a typed LF as a new line, and only the enter key sends.
-    type_line "$session" "$block" "$(cat "$file")" ||
+    # One bracketed paste, so the file's newlines can't press enter; only the enter key after it sends.
+    # clean stripped ESC from every gh/git value, so none can end the paste early.
+    type_line "$session" "$block" $'\e[200~'"$(cat "$file")"$'\e[201~' ||
       fail "type handover (rex send failed); paste the handover text as the first message: $file"
     say "handover typed after /clear in the same claude; Claude Code updates and settings or MCP changes need a manual restart later (exit claude and start it again)"
     # shellcheck disable=SC2034 # read by the EXIT trap string
