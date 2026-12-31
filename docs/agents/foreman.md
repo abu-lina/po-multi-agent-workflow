@@ -305,7 +305,14 @@ Then run:
 scripts/foreman-handover run --questions "<unanswered PO questions, or empty>"
 ```
 
-`--questions` is optional and cut to 500 characters. The Rex session, its id and its label stay as they are; only `claude` in this pane is replaced. The script refuses while any lane is active and names the lane. It also refuses if `$REX_SESSION` isn't the session `rex whoami` reports, if this pane (`$REX_BLOCK`) isn't in that session, or if this `claude` isn't running under an interactive shell (the pane's command is `claude` itself, or `bash -c 'claude ...'`), because that pane closes when `claude` exits. Start the foreman from a shell prompt. Otherwise it:
+`--questions` is optional and cut to 500 characters. The Rex session, its id and its label stay as they are; only `claude` in this pane is replaced. The script refuses while any lane is active and names the lane. It also refuses if `$REX_SESSION` isn't the session `rex whoami` reports, or if this pane (`$REX_BLOCK`) isn't in that session.
+
+It picks one of two modes and names it in the handover comment (`Handover mode: restart` or `Handover mode: clear`):
+
+- **`restart`** (default): `claude` runs under an interactive shell. The old `claude` exits with `/exit` and a fresh one starts in the same pane. This is the cleanest restart: it picks up Claude Code updates, settings and MCP changes. Steps 1 to 6 below.
+- **`clear`**: no shell under `claude` (the pane's command is `claude` itself, or `bash -c 'claude ...'`), so the pane would close when `claude` exits. The same `claude` gets `/clear` instead, then the handover is typed as its first message. The helper prints a note in the pane: Claude Code updates and settings or MCP changes need a manual restart later. To get `restart` next time, start the foreman from a shell prompt. A Copilot foreman has no `clear` mode and still refuses without a shell.
+
+In `restart` mode it:
 
 1. Builds the handover (25 lines or fewer): merged PRs, open PRs and lanes, next 1 to 3 issues (priority order, no shared `area:*`), PO questions, learnings (from `origin/main`), TRAPs, retro issues. All of it sits in a fenced block marked as untrusted data, titles cut to 80 characters.
 2. Saves the handover text to a temp file.
@@ -320,6 +327,14 @@ A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the o
 - Comment fails in step 5: the pane is at a shell prompt. The helper prints the command to post the comment by hand, the start command and the handover file path.
 - New `claude` doesn't show its input box in step 6: the helper prints the reason, the start command and the handover file path, and keeps the file. A `claude` that is just slow is left running; the helper sends no ctrl+c. If it never started, the pane is at a shell prompt; run the printed command.
 - Folder-trust dialog in step 6: the helper sends ctrl+c to leave it. Trust the main checkout once by hand, then run the printed command.
+
+In `clear` mode steps 1 to 3 are the same, and `run` first prints `foreman-handover: clearing claude <pid>` into this conversation. Then the helper:
+
+4. Waits for the `run` call to finish, types `/clear`, and waits until that line is gone from the pane (scrollback included) and the `claude` input box is back (120 tries, 1 s apart). It types `/clear` again every 10 tries.
+5. Only after the old conversation is cleared, it posts the handover comment.
+6. Types the handover text into the same `claude` as the first message, presses enter, prints the manual-restart note and removes the handover file.
+
+- `/clear` doesn't take, or `rex send` fails, in step 4: no comment is posted and the helper keeps the handover file and prints its path. Run `scripts/foreman-handover run` again, or type `/clear` and paste the file by hand.
 
 ## Parallel lanes
 
