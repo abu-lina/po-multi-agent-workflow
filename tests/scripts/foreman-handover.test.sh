@@ -69,6 +69,8 @@ EOF
   cat > "$bin/rex" <<'EOF'
 #!/usr/bin/env bash
 m="$MOCK_DIR"
+# "send -s S -b B" with no text reads it from stdin; log it like an argument.
+if [[ "$1" == send && $# -eq 5 ]]; then set -- "$@" "$(cat)"; touch "$m/send_stdin"; fi
 printf '%s\n' "$*" >> "$m/rex.log"
 case "$1" in
   send)
@@ -79,10 +81,11 @@ case "$1" in
       # MOCK_EXIT_ON=n: claude only obeys the n-th /exit (earlier ones landed mid-turn).
       [[ -z "${MOCK_NO_EXIT:-}" && "$(wc -l < "$m/exits")" -ge "${MOCK_EXIT_ON:-1}" ]] && kill "$MOCK_CLAUDE_PID" 2>/dev/null
     fi
-    # #158: /clear wipes the conversation; MOCK_NO_CLEAR makes it never take.
+    # #158: /clear wipes the conversation; MOCK_NO_CLEAR makes it never take,
+    # MOCK_CLEAR_ON=n makes only the n-th /clear take.
     if [[ "$text" == "/clear" ]]; then
       echo x >> "$m/clears"
-      [[ -z "${MOCK_NO_CLEAR:-}" ]] && touch "$m/cleared"
+      [[ -z "${MOCK_NO_CLEAR:-}" && "$(wc -l < "$m/clears")" -ge "${MOCK_CLEAR_ON:-1}" ]] && touch "$m/cleared"
     fi
     # The handover arrives as one bracketed paste, so its newlines can't press enter.
     [[ "$text" == $'\e[200~'*$'\e[201~' ]] && { t="${text#$'\e[200~'}"; printf '%s' "${t%$'\e[201~'}" > "$m/typed_handover"; }
@@ -109,7 +112,7 @@ case "$1" in
     fi
     # Scrollback always holds the old claude's input box (shape copied from real claude),
     # and run's output line in the old conversation.
-    [[ -n "${MOCK_NO_MARKER:-}" ]] || printf '  ⎿  foreman-handover: clearing claude %s\n' "$MOCK_CLAUDE_PID"
+    [[ -n "${MOCK_NO_MARKER:-}" ]] || printf '  ⎿  foreman-handover-clearing-claude-%s\n' "$MOCK_CLAUDE_PID"
     printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n$ \n'
     [[ -f "$m/started" ]] || exit 0
     printf '%s\n' "$(cat "$m/started")"
@@ -335,6 +338,8 @@ check "#108 AC9: comment fails after the exit -> pane names the post step" \
   "$(yes_if grep -q "handover failed at step: post handover comment" "$mock/pane")"
 check "#108 AC9: comment fails -> new claude not started, pane shows the start command" \
   "$(yes_if bash -c '! grep -q "claude \"\$(cat" "$1" && grep -q "claude \"\$(cat" "$2"' _ "$mock/rex.log" "$mock/pane")"
+check "#158 AC3: comment fails -> the post-by-hand command includes the Handover mode line" \
+  "$(yes_if grep -q "printf 'Handover mode: restart" "$mock/pane")"
 teardown
 
 setup
@@ -351,7 +356,8 @@ send_order() {
   grep -E '^send(-key)? ' "$mock/rex.log" | awk '
     /^send -s [^ ]* -b [^ ]* \/exit$/ { printf "exit,"; next }
     /^send -s [^ ]* -b [^ ]* \/clear$/ { printf "clear,"; next }
-    /^send -s [^ ]* -b [^ ]* \033\[200~You are the foreman/ { printf "handover,"; next }    /^send-key .* enter$/ { printf "enter,"; next }
+    /^send -s [^ ]* -b [^ ]* \033\[200~You are the foreman/ { printf "handover,"; next }
+    /^send-key .* enter$/ { printf "enter,"; next }
     /^send / { printf "other,"; next }'
 }
 
@@ -374,6 +380,26 @@ check "#158 AC3: clear mode -> comment says the mode was clear" \
   "$(yes_if grep -qx 'Handover mode: clear' "$mock/comment_body")"
 check "#158 AC4: clear mode -> pane tells the PO that updates and settings need a manual restart" \
   "$(yes_if bash -c 'tr -d "\r" < "$1" | grep -qi "manual restart"' _ "$mock/pane")"
+check "#158 AC4: the manual-restart note is in the typed handover too, so a redraw can't wipe it" \
+  "$(yes_if grep -qi 'manual restart' "$mock/typed_handover")"
+check "#158: the handover goes to rex send on stdin, not as an argument (not visible in ps)" \
+  "$(yes_if test -f "$mock/send_stdin")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+out="$(MOCK_CLEAR_ON=2 run_script run)"
+check "#158 AC6: first /clear doesn't take, a later one does -> retried, then handover typed" \
+  "$(yes_if bash -c '! grep -q "handover failed" "$1" && [[ "$2" == "clear,enter,clear,enter,handover,enter," ]]' _ "$mock/pane" "$(send_order)")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+out="$(FOREMAN_AGENT=copilot run_script run)"; rc=$?
+check "#158 AC5: Copilot foreman with no shell -> still refuses at check pane shell, nothing sent" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: check pane shell" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
+check "#158 AC5: Copilot no-shell refusal -> old process keeps running, no comment" \
+  "$(yes_if bash -c 'kill -0 "$1" && test ! -f "$2/comment_body"' _ "$CLAUDE_PID" "$mock")"
 teardown
 
 setup
