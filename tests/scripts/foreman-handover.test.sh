@@ -84,7 +84,8 @@ case "$1" in
       echo x >> "$m/clears"
       [[ -z "${MOCK_NO_CLEAR:-}" ]] && touch "$m/cleared"
     fi
-    [[ "$text" == "You are the foreman"* ]] && printf '%s' "$text" > "$m/typed_handover"
+    # The handover arrives as one bracketed paste, so its newlines can't press enter.
+    [[ "$text" == $'\e[200~'*$'\e[201~' ]] && { t="${text#$'\e[200~'}"; printf '%s' "${t%$'\e[201~'}" > "$m/typed_handover"; }
     # The start line opens with "echo <marker>;": later captures show the marker, then the new screen.
     # Run it from / like the pane's shell would, so the claude stub records its cwd and first message.
     # AC7's injection checks rely on this: the start line really runs here.
@@ -108,7 +109,7 @@ case "$1" in
     fi
     # Scrollback always holds the old claude's input box (shape copied from real claude),
     # and run's output line in the old conversation.
-    printf '  ⎿  foreman-handover: clearing claude %s\n' "$MOCK_CLAUDE_PID"
+    [[ -n "${MOCK_NO_MARKER:-}" ]] || printf '  ⎿  foreman-handover: clearing claude %s\n' "$MOCK_CLAUDE_PID"
     printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n$ \n'
     [[ -f "$m/started" ]] || exit 0
     printf '%s\n' "$(cat "$m/started")"
@@ -350,8 +351,7 @@ send_order() {
   grep -E '^send(-key)? ' "$mock/rex.log" | awk '
     /^send -s [^ ]* -b [^ ]* \/exit$/ { printf "exit,"; next }
     /^send -s [^ ]* -b [^ ]* \/clear$/ { printf "clear,"; next }
-    /^send -s [^ ]* -b [^ ]* You are the foreman/ { printf "handover,"; next }
-    /^send-key .* enter$/ { printf "enter,"; next }
+    /^send -s [^ ]* -b [^ ]* \033\[200~You are the foreman/ { printf "handover,"; next }    /^send-key .* enter$/ { printf "enter,"; next }
     /^send / { printf "other,"; next }'
 }
 
@@ -392,6 +392,16 @@ check "#158 AC3: restart mode -> comment says the mode was restart" \
   "$(yes_if grep -qx 'Handover mode: restart' "$mock/comment_body")"
 check "#158 AC4: restart mode -> no manual-restart note" \
   "$(yes_if bash -c '! grep -qi "manual restart" "$1"' _ "$mock/pane")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+# run's line folded away in the old conversation: an idle screen must not pass for a cleared one.
+MOCK_NO_MARKER=1 run_script run > /dev/null
+check "#158 AC2: marker line not on screen -> /clear is still sent before the handover" \
+  "$(yes_if test "$(send_order)" == "clear,enter,handover,enter,")"
+check "#158 AC2: the handover is typed as one bracketed paste, so its newlines can't send it early" \
+  "$(yes_if bash -c 'grep -q "^You are the foreman" "$1" && grep -q "^\`\`\`untrusted-data" "$1"' _ "$mock/typed_handover")"
 teardown
 
 setup
