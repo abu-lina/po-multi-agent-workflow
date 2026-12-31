@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stop hook: tell the foreman's Rex pane how every lane turn ended. A valid .lane-signal is
-# sent as-is; a missing one becomes "no signal yet", an off-vocabulary one a blocked: message. If delivery fails,
+# sent by its first line only; a missing one becomes "no signal yet", an off-vocabulary one a blocked: message. If delivery fails,
 # .lane-signal stays put and .lane-signal-undelivered marks the lane UNDELIVERED in
 # `scripts/lane status`. Non-blocking: always exits 0.
 
@@ -36,8 +36,9 @@ FOREMAN_BLOCK="$(_get_env FOREMAN_BLOCK "$coords")"
 SIGNAL_VOCAB_RE='^(handoff|blocked): '
 
 signal=""
+# First line only: later recommendation:/option: lines are for Alfred, not the foreman (#160).
 # Squeeze spaces: padding could wrap a fake unmarked "Lane #N:" onto its own pane line.
-[[ -f "$root/.lane-signal" ]] && signal="$(tr -dc '[:print:]' < "$root/.lane-signal" | tr -s ' ')"
+[[ -f "$root/.lane-signal" ]] && signal="$(head -n 1 "$root/.lane-signal" | tr -dc '[:print:]' | tr -s ' ')"
 # Cap what an agent can type into the foreman pane.
 signal="${signal:0:200}"
 
