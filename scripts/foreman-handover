@@ -265,12 +265,15 @@ pane_mode() {
 }
 
 # Line run prints first, so it shows in the old conversation until /clear wipes it.
-clear_marker() { printf 'foreman-handover: clearing claude %s' "$1"; }
+# No spaces, and captured with --unwrap, so a narrow pane can't split it.
+clear_marker() { printf 'foreman-handover-clearing-claude-%s' "$1"; }
 
 # The old conversation is gone: run's line no longer in the capture, and the input box is back.
+# Checked against real Claude Code in a Rex pane (2026-12-31): /clear drops the old lines from
+# the capture, scrollback included.
 cleared() {
   local screen
-  screen="$(rex capture -s "$1" -b "$2" 2>/dev/null)" || return 1
+  screen="$(rex capture --unwrap -s "$1" -b "$2" 2>/dev/null)" || return 1
   [[ "$screen" != *"$(clear_marker "$3")"* ]] && has_input_box <<< "$screen"
 }
 
@@ -395,14 +398,17 @@ cmd_restart() {
   # shellcheck disable=SC2034 # read by the EXIT trap string set above
   keep=1
   { sed '1,/^$/d' "$file"; printf 'Handover mode: %s\n' "$mode"; } | gh issue comment "$issue" --body-file - > /dev/null ||
-    fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "sed '1,/^\$/d' %q | gh issue comment %s --body-file -" "$file" "$issue"); next: $start; handover text: $file"
+    fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "{ sed '1,/^\$/d' %q; printf 'Handover mode: %s\\\\n'; } | gh issue comment %s --body-file -" "$file" "$mode" "$issue"); next: $start; handover text: $file"
 
   if [[ "$mode" == clear ]]; then
-    # One bracketed paste, so the file's newlines can't press enter; only the enter key after it sends.
-    # clean stripped ESC from every gh/git value, so none can end the paste early.
-    type_line "$session" "$block" $'\e[200~'"$(cat "$file")"$'\e[201~' ||
+    local note="Note for the PO: this handover used /clear in the same claude, so Claude Code updates and settings or MCP changes need a manual restart later (exit claude and start it again)."
+    # One bracketed paste on stdin (not in ps), so the file's newlines can't press enter; only the
+    # enter key after it sends. clean stripped ESC from every gh/git value, so none can end the paste.
+    # The note rides in the paste too: claude's next redraw wipes what say writes to the pane.
+    { printf '\e[200~%s\n\n%s\e[201~' "$(cat "$file")" "$note" | rex send -s "$session" -b "$block" &&
+      rex send-key -s "$session" -b "$block" enter; } ||
       fail "type handover (rex send failed); paste the handover text as the first message: $file"
-    say "handover typed after /clear in the same claude; Claude Code updates and settings or MCP changes need a manual restart later (exit claude and start it again)"
+    say "$note"
     # shellcheck disable=SC2034 # read by the EXIT trap string
     keep=0
     return 0

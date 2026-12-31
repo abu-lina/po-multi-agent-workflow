@@ -328,11 +328,11 @@ A failure in steps 1 to 3 names the step (`handover failed at step: ...`); the o
 - New `claude` doesn't show its input box in step 6: the helper prints the reason, the start command and the handover file path, and keeps the file. A `claude` that is just slow is left running; the helper sends no ctrl+c. If it never started, the pane is at a shell prompt; run the printed command.
 - Folder-trust dialog in step 6: the helper sends ctrl+c to leave it. Trust the main checkout once by hand, then run the printed command.
 
-In `clear` mode steps 1 to 3 are the same, and `run` first prints `foreman-handover: clearing claude <pid>` into this conversation. Then the helper:
+In `clear` mode steps 1 to 3 are the same, and `run` first prints `foreman-handover-clearing-claude-<pid>` into this conversation. Then the helper:
 
 4. Waits for the `run` call to finish, types `/clear`, and waits until that line is gone from the pane (scrollback included) and the `claude` input box is back (120 tries, 1 s apart). It types `/clear` again every 10 tries.
 5. Only after the old conversation is cleared, it posts the handover comment.
-6. Types the handover text into the same `claude` as one bracketed paste (so its newlines don't send it early), presses enter, prints the manual-restart note and removes the handover file.
+6. Types the handover text into the same `claude` as one bracketed paste (so its newlines don't send it early), presses enter and removes the handover file. The manual-restart note goes at the end of the pasted text, where it stays in the transcript, and to the pane.
 
 - `/clear` doesn't take, or `rex send` fails, in step 4: no comment is posted and the helper keeps the handover file and prints its path. Run `scripts/foreman-handover run` again, or type `/clear` and paste the file by hand.
 
