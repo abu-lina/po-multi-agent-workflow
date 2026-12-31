@@ -3,6 +3,7 @@
 #
 #   foreman-handover check                    propose a session end after 3 merged lanes
 #   foreman-handover run [--questions TEXT]   close this claude, post the handover, start a new claude here
+#                                             (no shell under claude: /clear it and type the handover instead)
 #
 # "This session" means: since the last handover comment this script posted on the
 # open issue labelled `handover`. Run from the main checkout, inside the foreman's Rex session.
@@ -20,9 +21,10 @@ SETUP='one-time setup: gh label create handover && gh issue create --title "Fore
 # The restart helper sets PANE_TTY: its stderr is /dev/null, the PO reads the pane.
 # \r\n because a running claude keeps the terminal in raw mode.
 PANE_TTY=""
+say() { if [[ -n "$PANE_TTY" ]]; then printf '\r\nforeman-handover: %s\r\n' "$*" >> "$PANE_TTY"; fi; }
 die() {
   printf 'foreman-handover: %s\n' "$*" >&2
-  if [[ -n "$PANE_TTY" ]]; then printf '\r\nforeman-handover: %s\r\n' "$*" >> "$PANE_TTY"; fi
+  say "$*"
   exit 1
 }
 fail_step() { die "handover failed at step: $1; old claude left running, nothing closed"; }
@@ -174,8 +176,11 @@ cmd_check() {
   fi
 }
 
-# Bounded wait for claude's input box: a line holding only the prompt glyph, right under a
+# claude's input box on stdin: a line holding only the prompt glyph, right under a
 # box rule (checked against real claude). The handover text never produces that shape.
+has_input_box() { awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }'; }
+
+# Bounded wait for claude's input box.
 # capture includes scrollback, which still shows the old claude: only read past the marker line.
 verify_new() {
   local session="$1" block="$2" marker="$3" i=0 tries="${FOREMAN_VERIFY_TRIES:-60}" delay="${FOREMAN_VERIFY_DELAY:-1}" screen
@@ -193,8 +198,7 @@ verify_new() {
       printf 'claude is showing the folder-trust dialog for %s; trust it once by hand, then run the start command below\n' "$root"
       return 2
     fi
-    if [[ "$AGENT" == claude ]] &&
-      awk '/^─/ { rule = 1; next } rule && /^❯[[:space:]]*$/ { found = 1 } { rule = 0 } END { exit !found }' <<< "$screen"; then
+    if [[ "$AGENT" == claude ]] && has_input_box <<< "$screen"; then
       return 0
     fi
     sleep "$delay"
@@ -236,17 +240,38 @@ check_target() {
     fail_step "check handover target (this pane $block is not in session $session)"
 }
 
-# The new claude is typed into the shell claude runs under. A pane whose command is claude itself, or
-# "sh -c 'claude ...'", closes when claude exits, leaving no shell to restart in.
 check_pid() {
-  local pid="$1" ppid pcomm
+  local pid="$1"
   if ! { [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; }; then
     fail_step "find this claude process (run from the foreman's claude)"
   fi
+}
+
+# Prints the handover mode. restart: the new claude is typed into the shell claude runs under.
+# clear: a pane whose command is claude itself, or "sh -c 'claude ...'", closes when claude
+# exits, so the same claude gets /clear and the handover instead.
+pane_mode() {
+  local pid="$1" ppid pcomm
   ppid="$(ps -o ppid= -p "$pid" | tr -d ' ')"
   pcomm="$(basename -- "$(ps -o comm= -p "$ppid" 2>/dev/null)")"
-  [[ "${pcomm#-}" =~ ^(bash|zsh|sh|fish|dash|ksh)$ && ! " $(ps -o args= -p "$ppid") " =~ \ -[a-zA-Z]*c\  ]] ||
-    fail_step "check pane shell (claude is not running under an interactive shell, so this pane closes when it exits; start the foreman from a shell prompt)"
+  if [[ "${pcomm#-}" =~ ^(bash|zsh|sh|fish|dash|ksh)$ && ! " $(ps -o args= -p "$ppid") " =~ \ -[a-zA-Z]*c\  ]]; then
+    printf 'restart\n'
+  elif [[ "$AGENT" == claude ]]; then
+    printf 'clear\n'
+  else
+    # The clear checks read claude's screen; a Copilot foreman still needs a shell.
+    fail_step "check pane shell (copilot is not running under an interactive shell, so this pane closes when it exits; start the foreman from a shell prompt)"
+  fi
+}
+
+# Line run prints first, so it shows in the old conversation until /clear wipes it.
+clear_marker() { printf 'foreman-handover: clearing claude %s' "$1"; }
+
+# The old conversation is gone: run's line no longer in the capture, and the input box is back.
+cleared() {
+  local screen
+  screen="$(rex capture -s "$1" -b "$2" 2>/dev/null)" || return 1
+  [[ "$screen" != *"$(clear_marker "$3")"* ]] && has_input_box <<< "$screen"
 }
 
 cmd_run() {
@@ -263,9 +288,10 @@ cmd_run() {
 $blockers"
 
   check_target "${REX_SESSION:-}" "${REX_BLOCK:-}"
-  local pid
+  local pid mode
   pid="$(claude_pid)"
   check_pid "$pid"
+  mode="$(pane_mode "$pid")" || exit 1
 
   local issue since body
   issue="$(handover_issue)" || exit 1
@@ -285,10 +311,15 @@ $blockers"
   # This script runs inside the claude it closes: a helper in its own session does the restart.
   local self
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+  [[ "$mode" == clear ]] && printf '%s\n' "$(clear_marker "$pid")"
   nohup perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec failed: $!\n"' \
     bash "$self" _restart "$REX_SESSION" "$REX_BLOCK" "$pid" "$issue" "$file" "$$" < /dev/null > /dev/null 2>&1 &
   printf 'restart helper: pid %s\n' "$!"
-  printf 'Once this claude exits, the handover comment is posted on issue #%s and a new claude starts in this pane. A failure is printed in this pane. End your turn now, with no more tool calls.\n' "$issue"
+  if [[ "$mode" == clear ]]; then
+    printf 'claude has no shell under it in this pane, so it is not restarted: once this conversation is cleared with /clear, the handover comment is posted on issue #%s and the handover is typed here as the first message. A failure is printed in this pane. End your turn now, with no more tool calls.\n' "$issue"
+  else
+    printf 'Once this claude exits, the handover comment is posted on issue #%s and a new claude starts in this pane. A failure is printed in this pane. End your turn now, with no more tool calls.\n' "$issue"
+  fi
 }
 
 # Type one line into the pane and press enter.
@@ -313,6 +344,8 @@ cmd_restart() {
   check_pid "$pid"
   [[ "$issue" =~ ^[0-9]+$ && "$parent" =~ ^[0-9]+$ && -f "$file" && -O "$file" ]] ||
     fail_step "check restart arguments (issue number, handover file or parent pid)"
+  local mode
+  mode="$(pane_mode "$pid")" || exit 1
   fail() { die "handover failed at step: $*"; }
 
   local start marker why rc i=0 tries="${FOREMAN_EXIT_TRIES:-120}" delay="${FOREMAN_VERIFY_DELAY:-1}"
@@ -326,9 +359,25 @@ cmd_restart() {
 
   # Let the Bash tool call that ran "run" finish first.
   while kill -0 "$parent" 2>/dev/null && (( i++ < tries )); do sleep "$delay"; done
-  # claude may still be writing its last reply, and a /exit typed mid-turn may not run: resend while it lives.
+  # claude may still be writing its last reply, and a /exit or /clear typed mid-turn may not run: resend.
   i=0
-  while kill -0 "$pid" 2>/dev/null; do
+  if [[ "$mode" == clear ]]; then
+    # A failed clear keeps the handover text for a manual paste.
+    # shellcheck disable=SC2034 # read by the EXIT trap string set above
+    keep=1
+    start="type /clear, then paste the handover text as the first message"
+    until cleared "$session" "$block" "$pid"; do
+      if (( i >= tries )); then
+        fail "clear old conversation (not cleared after $tries tries); no comment posted; run scripts/foreman-handover run again, or $start; handover text: $file"
+      fi
+      if (( i % 10 == 0 )) && ! type_line "$session" "$block" "/clear"; then
+        fail "clear old conversation (rex send failed); no comment posted; run scripts/foreman-handover run again, or $start; handover text: $file"
+      fi
+      sleep "$delay"
+      i=$((i + 1))
+    done
+  fi
+  while [[ "$mode" == restart ]] && kill -0 "$pid" 2>/dev/null; do
     if (( i >= tries )); then
       fail "close old claude (still running after $tries tries); nothing closed, no comment posted; run scripts/foreman-handover run again"
     fi
@@ -339,11 +388,22 @@ cmd_restart() {
     i=$((i + 1))
   done
 
-  # The comment starts the next session's merge count, so it waits until the old claude is gone.
+  # The comment starts the next session's merge count, so it waits until the old conversation is gone.
   # shellcheck disable=SC2034 # read by the EXIT trap string set above
   keep=1
-  sed '1,/^$/d' "$file" | gh issue comment "$issue" --body-file - > /dev/null ||
-    fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "sed '1,/^\$/d' %q | gh issue comment %s --body-file -" "$file" "$issue"); then start claude: $start; handover text: $file"
+  { sed '1,/^$/d' "$file"; printf 'Handover mode: %s\n' "$mode"; } | gh issue comment "$issue" --body-file - > /dev/null ||
+    fail "post handover comment on issue #$issue (gh failed); post it by hand: $(printf "sed '1,/^\$/d' %q | gh issue comment %s --body-file -" "$file" "$issue"); next: $start; handover text: $file"
+
+  if [[ "$mode" == clear ]]; then
+    # Text from gh/git went through clean, so the only newlines are the file's own: claude's
+    # input box takes a typed LF as a new line, and only the enter key sends.
+    type_line "$session" "$block" "$(cat "$file")" ||
+      fail "type handover (rex send failed); paste the handover text as the first message: $file"
+    say "handover typed after /clear in the same claude; Claude Code updates and settings or MCP changes need a manual restart later (exit claude and start it again)"
+    # shellcheck disable=SC2034 # read by the EXIT trap string
+    keep=0
+    return 0
+  fi
 
   marker="foreman-handover-start-$$"
   type_line "$session" "$block" "echo $marker; $start" ||
