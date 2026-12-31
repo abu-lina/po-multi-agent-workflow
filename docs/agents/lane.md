@@ -105,7 +105,13 @@ Before ending the session, write one of these to `.lane-signal`:
 
 The Stop hook reads this file and notifies the foreman at the end of every turn. If you skip it, the foreman gets `no signal yet (may be waiting on reviewers)`. If you write anything that doesn't start with `handoff: ` or `blocked: `, the foreman gets `blocked: lane stopped without a valid signal` instead. If the foreman pane can't be reached, `.lane-signal` stays in place and `scripts/lane status` shows the lane as `UNDELIVERED`.
 
-**Structured blocker.** When the owner can answer with a yes or no, add `key: value` lines after the `blocked:` line, so Alfred can offer Agree / Disagree:
+- PR ready: include the PR number or URL, the green checks, which acceptance criteria are covered by which tests, anything out of scope you found, and one learning (what surprised you, one sentence).
+- Stopped after 3 failed CI attempts: include the exact command, the last failing error, the fix rounds already tried, and what you need the owner to decide or unblock.
+- Stop-and-ask or blocked: include the direct question or blocker, the most recent evidence, and the exact next step needed from the owner.
+- On a red check, summarize the failing step and error in the issue comment in five lines or fewer; don't include raw CI logs.
+- Any other stop: include what happened, what you need, and the reason you are leaving the lane without more work.
+
+**Structured blocker.** To let the owner answer from Alfred with Agree / Disagree, add `key: value` lines after the `blocked:` line:
 
 ```
 blocked: Use execFile or spawn for rex send?
@@ -114,18 +120,12 @@ option: spawn with a stream
 option: keep the old exec call
 ```
 
-- The first line is the question, in the same `blocked: <reason>` form as always.
+- The first line is the question, in the same `blocked: <reason>` form as always. Only this line goes to the foreman's pane.
 - `recommendation:` at most once; `option:` zero or more times. One value per line, no multi-line values. Unknown keys are ignored.
-- A `blocked:` line with no extra lines is an old-style blocker; it stays valid and Alfred shows it read-only. `handoff:` signals take no extra lines.
-- Only the first line goes to the foreman's pane. Write it with `printf '%s\n' "blocked: ..." "recommendation: ..." > .lane-signal`, then wait at your normal text prompt.
+- A `blocked:` line with no extra lines is an old-style blocker; it stays valid and Alfred shows it read-only. `handoff:` signals are unchanged; any extra lines after them are ignored.
+- After writing it, wait at your normal text prompt.
 
-After delivery the Stop hook renames `.lane-signal` to `.lane-signal-sent`, with every line intact. Readers like Alfred read the newest of `.lane-signal` and `.lane-signal-sent`.
-
-- PR ready: include the PR number or URL, the green checks, which acceptance criteria are covered by which tests, anything out of scope you found, and one learning (what surprised you, one sentence).
-- Stopped after 3 failed CI attempts: include the exact command, the last failing error, the fix rounds already tried, and what you need the owner to decide or unblock.
-- Stop-and-ask or blocked: include the direct question or blocker, the most recent evidence, and the exact next step needed from the owner.
-- On a red check, summarize the failing step and error in the issue comment in five lines or fewer; don't include raw CI logs.
-- Any other stop: include what happened, what you need, and the reason you are leaving the lane without more work.
+After delivery the Stop hook renames `.lane-signal` to `.lane-signal-sent`, with every line intact (if the rename fails, it leaves an empty `.lane-signal-sent`). Readers like Alfred read the newest of `.lane-signal` and `.lane-signal-sent`.
 
 Add `docs/ai/learnings/<issue>.md` to the PR. Include a short title, a one-sentence **Learning**, and **Task/PR** with the issue number; the PR number is optional. Include the learning sentence in the PR body and final issue comment.
 
