@@ -147,7 +147,7 @@ f47ccd525d4f2ba15fd67c0026eac8987d0b989f .claude/hooks/on-stop-nudge.sh
 5bea6fdd2c2be643ee38331d42ac4345d04065ef .claude/hooks/sync-workflow-on-start.sh
 05a233b7df4fc65f4d1ee552c315d7789895425c .claude/hooks/ui-taste-gate.sh
 586f52f90e6eafcfd6dd624b15590ccbd246090c .claude/settings.json
-d18c00d9690792061141f45e3a0bbb58a68d919c docs/agents/foreman.md
+bc11bba190c8747535126d740b6a86de395d0b58 docs/agents/foreman.md
 PINS
 )"
 now="$(cd "$ROOT" && git ls-files .claude/settings.json .claude/hooks docs/agents/foreman.md | LC_ALL=C sort |

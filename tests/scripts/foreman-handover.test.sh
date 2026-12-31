@@ -61,6 +61,7 @@ case "$args" in
   "api user"*) echo "${MOCK_GH_LOGIN:-po-owner}" ;;
   "issue comment 7"*) [[ "${MOCK_GH_FAIL:-}" == comment ]] && exit 1
     kill -0 "$MOCK_CLAUDE_PID" 2>/dev/null && touch "$m/comment_while_claude_alive"
+    [[ -f "$m/cleared" ]] || touch "$m/comment_before_clear"
     [[ -n "${MOCK_LANE_ON_COMMENT:-}" ]] && mkdir -p "$MOCK_LANE_ON_COMMENT"; cat > "$m/comment_body"; echo "https://github.com/o/r/issues/7#issuecomment-1" ;;
   *) echo "gh stub: unexpected: $args" >&2; exit 1 ;;
 esac
@@ -68,6 +69,8 @@ EOF
   cat > "$bin/rex" <<'EOF'
 #!/usr/bin/env bash
 m="$MOCK_DIR"
+# "send -s S -b B" with no text reads it from stdin; log it like an argument.
+if [[ "$1" == send && $# -eq 5 ]]; then set -- "$@" "$(cat)"; touch "$m/send_stdin"; fi
 printf '%s\n' "$*" >> "$m/rex.log"
 case "$1" in
   send)
@@ -78,6 +81,14 @@ case "$1" in
       # MOCK_EXIT_ON=n: claude only obeys the n-th /exit (earlier ones landed mid-turn).
       [[ -z "${MOCK_NO_EXIT:-}" && "$(wc -l < "$m/exits")" -ge "${MOCK_EXIT_ON:-1}" ]] && kill "$MOCK_CLAUDE_PID" 2>/dev/null
     fi
+    # #158: /clear wipes the conversation; MOCK_NO_CLEAR makes it never take,
+    # MOCK_CLEAR_ON=n makes only the n-th /clear take.
+    if [[ "$text" == "/clear" ]]; then
+      echo x >> "$m/clears"
+      [[ -z "${MOCK_NO_CLEAR:-}" && "$(wc -l < "$m/clears")" -ge "${MOCK_CLEAR_ON:-1}" ]] && touch "$m/cleared"
+    fi
+    # The handover arrives as one bracketed paste, so its newlines can't press enter.
+    [[ "$text" == $'\e[200~'*$'\e[201~' ]] && { t="${text#$'\e[200~'}"; printf '%s' "${t%$'\e[201~'}" > "$m/typed_handover"; }
     # The start line opens with "echo <marker>;": later captures show the marker, then the new screen.
     # Run it from / like the pane's shell would, so the claude stub records its cwd and first message.
     # AC7's injection checks rely on this: the start line really runs here.
@@ -94,7 +105,14 @@ case "$1" in
     touch "$m/whoami_seen"
     printf '{"session_id":"%s"}\n' "${MOCK_WHOAMI:-session:old}" ;;
   capture) [[ "${MOCK_REX_FAIL:-}" == capture ]] && exit 1
-    # Scrollback always holds the old claude's input box (shape copied from real claude).
+    # #158: after /clear only a fresh input box is left, scrollback included.
+    if [[ -f "$m/cleared" ]]; then
+      printf '────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n'
+      exit 0
+    fi
+    # Scrollback always holds the old claude's input box (shape copied from real claude),
+    # and run's output line in the old conversation.
+    [[ -n "${MOCK_NO_MARKER:-}" ]] || printf '  ⎿  foreman-handover-clearing-claude-%s\n' "$MOCK_CLAUDE_PID"
     printf ' Merged PRs: #11 a\n────────────\n❯  \n────────────\n  ⏵⏵ bypass permissions on\n$ \n'
     [[ -f "$m/started" ]] || exit 0
     printf '%s\n' "$(cat "$m/started")"
@@ -320,6 +338,8 @@ check "#108 AC9: comment fails after the exit -> pane names the post step" \
   "$(yes_if grep -q "handover failed at step: post handover comment" "$mock/pane")"
 check "#108 AC9: comment fails -> new claude not started, pane shows the start command" \
   "$(yes_if bash -c '! grep -q "claude \"\$(cat" "$1" && grep -q "claude \"\$(cat" "$2"' _ "$mock/rex.log" "$mock/pane")"
+check "#158 AC3: comment fails -> the post-by-hand command includes the Handover mode line" \
+  "$(yes_if grep -q "printf 'Handover mode: restart" "$mock/pane")"
 teardown
 
 setup
@@ -328,17 +348,119 @@ check "#108 AC2: a /exit that lands mid-turn is sent again until the old claude 
   "$(yes_if bash -c '! grep -q "handover failed" <<< "$1" && [[ "$(grep -c "/exit$" "$2")" -eq 2 ]]' _ "$out" "$mock/rex.log")"
 teardown
 
+# ------------------------------------------------------------------
+# #158: no interactive shell under claude -> /clear in the same process instead of refusing
+
+# Keypress kinds sent to the pane, in order.
+send_order() {
+  grep -E '^send(-key)? ' "$mock/rex.log" | awk '
+    /^send -s [^ ]* -b [^ ]* \/exit$/ { printf "exit,"; next }
+    /^send -s [^ ]* -b [^ ]* \/clear$/ { printf "clear,"; next }
+    /^send -s [^ ]* -b [^ ]* \033\[200~You are the foreman/ { printf "handover,"; next }
+    /^send-key .* enter$/ { printf "enter,"; next }
+    /^send / { printf "other,"; next }'
+}
+
 setup
-# claude started by "bash -ec": its pane closes when claude exits, so no in-place restart.
-kill "$CLAUDE_PID"; fake_claude dash-c
-out="$(run_script run)"; rc=$?
-check "#108 AC3: claude's parent runs a -c command (combined flags) -> refuses naming the step, nothing closed" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: check pane shell" <<< "$2"' _ "$rc" "$out")"
-check "#108 AC3: -c parent -> old claude keeps running, nothing sent" "$(nothing_closed)"
+# Pane command is claude itself (parent is init).
 kill "$CLAUDE_PID"; fake_claude orphan
 out="$(run_script run)"; rc=$?
-check "#108 AC3: claude's parent is not a shell (pane command is claude itself) -> refuses, nothing closed" \
-  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "check pane shell" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
+check "#158 AC2: claude runs directly -> handover does not refuse, no failure in the pane" \
+  "$(yes_if bash -c '[[ "$1" -eq 0 ]] && ! grep -q "handover failed" <<< "$2" && ! grep -q "handover failed" "$3"' _ "$rc" "$out" "$mock/pane")"
+check "#158 AC2: claude runs directly -> /clear, enter, then the handover typed, enter; no /exit" \
+  "$(yes_if test "$(send_order)" == "clear,enter,handover,enter,")"
+check "#158 AC2: claude runs directly -> the old claude keeps running, so the pane stays open" \
+  "$(yes_if kill -0 "$CLAUDE_PID")"
+check "#158 AC2: claude runs directly -> no new claude started" "$(yes_if test ! -f "$mock/claude_arg")"
+check "#158 AC2: the handover text is typed as the first message" \
+  "$(yes_if bash -c 'grep -q "^You are the foreman" "$1" && grep -q "#11" "$1"' _ "$mock/typed_handover")"
+check "#158 AC3: clear mode -> comment posted only after the conversation is cleared" \
+  "$(yes_if bash -c 'test -f "$1/comment_body" && test ! -f "$1/comment_before_clear"' _ "$mock")"
+check "#158 AC3: clear mode -> comment says the mode was clear" \
+  "$(yes_if grep -qx 'Handover mode: clear' "$mock/comment_body")"
+check "#158 AC4: clear mode -> pane tells the PO that updates and settings need a manual restart" \
+  "$(yes_if bash -c 'tr -d "\r" < "$1" | grep -qi "manual restart"' _ "$mock/pane")"
+check "#158 AC4: the manual-restart note is in the typed handover too, so a redraw can't wipe it" \
+  "$(yes_if grep -qi 'manual restart' "$mock/typed_handover")"
+check "#158: the handover goes to rex send on stdin, not as an argument (not visible in ps)" \
+  "$(yes_if test -f "$mock/send_stdin")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+out="$(MOCK_CLEAR_ON=2 run_script run)"
+check "#158 AC6: first /clear doesn't take, a later one does -> retried, then handover typed" \
+  "$(yes_if bash -c '! grep -q "handover failed" "$1" && [[ "$2" == "clear,enter,clear,enter,handover,enter," ]]' _ "$mock/pane" "$(send_order)")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+out="$(FOREMAN_AGENT=copilot run_script run)"; rc=$?
+check "#158 AC5: Copilot foreman with no shell -> still refuses at check pane shell, nothing sent" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "handover failed at step: check pane shell" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
+check "#158 AC5: Copilot no-shell refusal -> old process keeps running, no comment" \
+  "$(yes_if bash -c 'kill -0 "$1" && test ! -f "$2/comment_body"' _ "$CLAUDE_PID" "$mock")"
+teardown
+
+setup
+# claude started by "bash -ec": its pane closes when claude exits, so clear instead.
+kill "$CLAUDE_PID"; fake_claude dash-c
+out="$(run_script run)"; rc=$?
+check "#158 AC2: claude's parent runs a -c command -> clear mode, no /exit" \
+  "$(yes_if bash -c '[[ "$1" -eq 0 && "$2" == "clear,enter,handover,enter," ]]' _ "$rc" "$(send_order)")"
+teardown
+
+setup
+run_script run > /dev/null
+check "#158 AC1: under an interactive shell -> /exit and new claude as today, no /clear" \
+  "$(yes_if bash -c '[[ "$1" == "exit,enter,other,enter," ]] && test -f "$2"' _ "$(send_order)" "$mock/claude_arg")"
+check "#158 AC3: restart mode -> comment says the mode was restart" \
+  "$(yes_if grep -qx 'Handover mode: restart' "$mock/comment_body")"
+check "#158 AC4: restart mode -> no manual-restart note" \
+  "$(yes_if bash -c '! grep -qi "manual restart" "$1"' _ "$mock/pane")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+# run's line folded away in the old conversation: an idle screen must not pass for a cleared one.
+MOCK_NO_MARKER=1 run_script run > /dev/null
+check "#158 AC2: marker line not on screen -> /clear is still sent before the handover" \
+  "$(yes_if test "$(send_order)" == "clear,enter,handover,enter,")"
+check "#158 AC2: the handover is typed as one bracketed paste, so its newlines can't send it early" \
+  "$(yes_if bash -c 'grep -q "^You are the foreman" "$1" && grep -q "^\`\`\`untrusted-data" "$1"' _ "$mock/typed_handover")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+MOCK_NO_CLEAR=1 run_script run > /dev/null
+kept="$(tr -d '\r' < "$mock/pane" | sed -n 's/.*handover text: //p' | head -1)"
+check "#158 AC6: /clear doesn't take -> the helper sends it again" \
+  "$(yes_if test "$(grep -c '/clear$' "$mock/rex.log")" -ge 2)"
+check "#158 AC6: /clear doesn't take -> failure printed in the pane" \
+  "$(yes_if grep -q "handover failed at step: clear old conversation" "$mock/pane")"
+check "#158 AC6: /clear doesn't take -> handover file kept, its path printed" \
+  "$(yes_if bash -c 'test -n "$1" && grep -q "#11" "$1"' _ "$kept")"
+check "#158 AC6: /clear doesn't take -> no comment posted, nothing typed" \
+  "$(yes_if bash -c 'test ! -f "$1/comment_body" && test ! -f "$1/typed_handover"' _ "$mock")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+MOCK_REX_FAIL=send run_script run > /dev/null
+check "#158 AC6: rex send fails in clear mode -> failure printed, no comment" \
+  "$(yes_if bash -c 'grep -q "handover failed at step: clear old conversation (rex send failed)" "$1" && test ! -f "$2/comment_body"' _ "$mock/pane" "$mock")"
+teardown
+
+setup
+kill "$CLAUDE_PID"; fake_claude orphan
+mkdir -p "$repo/.worktrees/50-foo"
+out="$(run_script run)"; rc=$?
+check "#158 AC5: clear mode keeps the open-lane refusal" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "50-foo" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
+rm -rf "$repo/.worktrees"
+out="$(MOCK_WHOAMI=session:other run_script run)"; rc=$?
+check "#158 AC5: clear mode keeps the wrong-session refusal" \
+  "$(yes_if bash -c '[[ "$1" -ne 0 ]] && grep -q "check handover target" <<< "$2" && ! grep -qE "^send" "$3"' _ "$rc" "$out" "$mock/rex.log")"
 teardown
 
 # ------------------------------------------------------------------
@@ -538,10 +660,8 @@ out="$(restart_direct session:old block:someone-else "$CLAUDE_PID" 7 "$hfile" 1)
 check "#108 AC13: block not in the session -> refused, nothing sent" "$(refused "$rc" "$out" "check handover target")"
 out="$(restart_direct session:old block:old1 abc 7 "$hfile" 1)"; rc=$?
 check "#108 AC13: non-numeric pid -> refused, nothing sent" "$(refused "$rc" "$out" "find this claude process")"
-keep="$CLAUDE_PID"; fake_claude orphan
-out="$(restart_direct session:old block:old1 "$CLAUDE_PID" 7 "$hfile" 1)"; rc=$?
-CLAUDE_PID="$keep"
-check "#108 AC13: pid not under an interactive shell -> refused, nothing sent" "$(refused "$rc" "$out" "check pane shell")"
+out="$(restart_direct session:old block:old1 "$CLAUDE_PID" 7 "$hfile" abc)"; rc=$?
+check "#108 AC13: non-numeric parent pid -> refused, nothing sent" "$(refused "$rc" "$out" "check restart arguments")"
 check "#108 AC12: refused helper removes its handover file" "$(yes_if test ! -f "$hfile")"
 teardown
 
@@ -602,6 +722,8 @@ check "AC8: section names the script path" "$(yes_if grep -q 'scripts/foreman-ha
 
 check "#108 AC7: section says claude restarts in the same pane via /exit" \
   "$(yes_if bash -c 'grep -q "/exit" <<< "$1" && grep -qi "same pane" <<< "$1"' _ "$section")"
+check "#158 AC7: section describes clear mode (/clear when claude has no shell) and the restart mode" \
+  "$(yes_if bash -c 'grep -q "/clear" <<< "$1" && grep -q "\`clear\`" <<< "$1" && grep -q "\`restart\`" <<< "$1"' _ "$section")"
 check "#108 AC7: section no longer mentions a new session, a rename or a kill" \
   "$(yes_if bash -c '! grep -qiE "new (rex )?session|renam|kill" <<< "$1"' _ "$section")"
 
