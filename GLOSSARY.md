@@ -37,7 +37,7 @@ The signal sent by a lane to the foreman when it hits a stop condition before co
 _Avoid_: Error, failure, blocker (a Block Signal is a deliberate stop, not a crash)
 
 **Structured Blocker**:
-A Block Signal whose `blocked:` line is followed by optional `recommendation:` and `option:` lines in `.lane-signal`. Alfred shows it with Agree / Disagree so the owner can answer in the lane's pane. Only the first line reaches the foreman. Format: `docs/agents/lane.md`, step 7.
+A Block Signal whose `blocked:` line is followed by optional `recommendation:` and `option:` lines in `.lane-signal`. Alfred shows it with Agree / Disagree so the owner can answer in the lane's pane. Only the first line reaches the foreman. The extra lines are untrusted lane text with no filtering or length limit; readers sanitize and cap them, and an Agree / Disagree is never approval to merge, rebase or force-push. Format: `docs/agents/lane.md`, step 7.
 _Avoid_: JSON blocker, rich signal
 
 **Old-Style Blocker**:

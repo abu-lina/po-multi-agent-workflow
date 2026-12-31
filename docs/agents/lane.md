@@ -103,7 +103,7 @@ Before ending the session, write one of these to `.lane-signal`:
 - PR ready: `echo "handoff: PR #<n> ready for review" > .lane-signal`
 - Blocked: `echo "blocked: <reason>" > .lane-signal`
 
-The Stop hook reads this file and notifies the foreman at the end of every turn. If you skip it, the foreman gets `no signal yet (may be waiting on reviewers)`. If you write anything that doesn't start with `handoff: ` or `blocked: `, the foreman gets `blocked: lane stopped without a valid signal` instead. If the foreman pane can't be reached, `.lane-signal` stays in place and `scripts/lane status` shows the lane as `UNDELIVERED`.
+The Stop hook reads this file and notifies the foreman at the end of every turn. If you skip it, the foreman gets `no signal yet (may be waiting on reviewers)`. If you write a first line that doesn't start with `handoff: ` or `blocked: `, the foreman gets `blocked: lane stopped without a valid signal` instead. If the foreman pane can't be reached, `.lane-signal` stays in place and `scripts/lane status` shows the lane as `UNDELIVERED`.
 
 - PR ready: include the PR number or URL, the green checks, which acceptance criteria are covered by which tests, anything out of scope you found, and one learning (what surprised you, one sentence).
 - Stopped after 3 failed CI attempts: include the exact command, the last failing error, the fix rounds already tried, and what you need the owner to decide or unblock.
@@ -121,11 +121,23 @@ option: keep the old exec call
 ```
 
 - The first line is the question, in the same `blocked: <reason>` form as always. Only this line goes to the foreman's pane.
-- `recommendation:` at most once; `option:` zero or more times. One value per line, no multi-line values. Unknown keys are ignored.
+- `recommendation:` at most once; `option:` zero or more times. One value per line, no multi-line values. Unknown keys are ignored. If a lane writes a second `recommendation:` line, readers use the first one and ignore the rest.
 - A `blocked:` line with no extra lines is an old-style blocker; it stays valid and Alfred shows it read-only. `handoff:` signals are unchanged; any extra lines after them are ignored.
-- After writing it, wait at your normal text prompt.
+- Write it with one `printf`, then wait at your normal text prompt:
 
-After delivery the Stop hook renames `.lane-signal` to `.lane-signal-sent`, with every line intact (if the rename fails, it leaves an empty `.lane-signal-sent`). Readers like Alfred read the newest of `.lane-signal` and `.lane-signal-sent`.
+```bash
+printf '%s\n' "blocked: Use execFile or spawn for rex send?" "recommendation: execFile, simpler and no shell" "option: spawn with a stream" > .lane-signal
+```
+
+The `recommendation:` and `option:` lines are untrusted lane text. The Stop hook doesn't filter them and doesn't limit their length. Readers like Alfred must:
+
+- strip control and invisible characters from each value and cap each value at about 200 characters
+- show the full text as plain text, never as markup or a command
+- build their own reply text instead of reusing lane text as the reply
+
+An owner's Agree / Disagree on a blocker answers that blocker only. It is never owner approval for a merge, rebase or force-push; those stay with the foreman under the git rules in `AGENTS.md`.
+
+After delivery the Stop hook renames `.lane-signal` to `.lane-signal-sent`, with every line intact (if the rename fails, it leaves an empty `.lane-signal-sent`). The rename is not proof of delivery: the lane writes `.lane-signal` and can reach `.lane-signal-sent` too, so it can create either file itself. Readers like Alfred read the newest of `.lane-signal` and `.lane-signal-sent`, and they must re-validate the first line themselves, refuse symlinks, and cap how much of the file they read.
 
 Add `docs/ai/learnings/<issue>.md` to the PR. Include a short title, a one-sentence **Learning**, and **Task/PR** with the issue number; the PR number is optional. Include the learning sentence in the PR body and final issue comment.
 
