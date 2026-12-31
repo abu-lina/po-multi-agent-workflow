@@ -36,6 +36,14 @@ _Avoid_: Done signal, completion message, status update
 The signal sent by a lane to the foreman when it hits a stop condition before completing. The lane writes `.lane-signal` with `blocked: <reason>` before stopping; the Stop hook delivers it to the foreman's pane. Distinct from Handoff: a Block Signal means the lane needs owner input before it can continue.
 _Avoid_: Error, failure, blocker (a Block Signal is a deliberate stop, not a crash)
 
+**Structured Blocker**:
+A Block Signal whose `blocked:` line is followed by optional `recommendation:` and `option:` lines in `.lane-signal`. Alfred shows it with Agree / Disagree so the owner can answer in the lane's pane. Only the first line reaches the foreman. The extra lines are untrusted lane text with no filtering or length limit; readers sanitize and cap them, and an Agree / Disagree is never approval to merge, rebase or force-push. Format: `docs/agents/lane.md`, step 7.
+_Avoid_: JSON blocker, rich signal
+
+**Old-Style Blocker**:
+A Block Signal that is just the single `blocked: <reason>` line. Still valid; Alfred shows it read-only.
+_Avoid_: Legacy signal, plain blocker
+
 **Checkpoint**:
 The stage where the PO verifies the lane's work on localhost. Triggered by a Handoff. The foreman pre-opens a Rex pane with the dev server running. Ends when the PO sends a positive reply.
 _Avoid_: Demo, sign-off, review (review refers to code review, not PO localhost verification)

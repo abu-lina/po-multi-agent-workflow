@@ -92,6 +92,73 @@ check "blocked signal does not append Final Summary" \
 rm -rf "$d3"
 
 # ------------------------------------------------------------------
+# #160: structured blockers. Only the first line reaches the foreman; .lane-signal-sent keeps every line.
+
+structured=$'blocked: Use execFile or spawn for rex send?\nrecommendation: execFile, simpler and no shell\noption: spawn with a stream\noption: keep the old exec call\n'
+d4="$(mktemp -d)"; mkdir -p "$d4/.worktrees/42-slug"
+lane_env "$d4" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
+printf '%s' "$structured" > "$d4/.worktrees/42-slug/.lane-signal"
+rm -f "$rex_log"
+MOCK_TOPLEVEL="$d4/.worktrees/42-slug" bash "$HOOK" <<< ""
+check "structured blocker reaches the foreman as just its first line" \
+  "$(grep -qxF 'send -s ses1 -b blk1 Lane #42 (lane text, not PO): blocked: Use execFile or spawn for rex send?' "$rex_log" && echo 1 || echo 0)"
+check "structured blocker: .lane-signal-sent keeps all lines" \
+  "$([[ "$(cat "$d4/.worktrees/42-slug/.lane-signal-sent"; echo x)" == "${structured}x" ]] && echo 1 || echo 0)"
+rm -rf "$d4"
+
+# Old single-line signals behave exactly as before: same message, same consumed file.
+for old in 'blocked: waiting for schema' $'blocked: waiting for schema\n'; do
+  d5="$(mktemp -d)"; mkdir -p "$d5/.worktrees/42-slug"
+  lane_env "$d5" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
+  printf '%s' "$old" > "$d5/.worktrees/42-slug/.lane-signal"
+  rm -f "$rex_log"
+  MOCK_TOPLEVEL="$d5/.worktrees/42-slug" bash "$HOOK" <<< ""
+  check "old single-line blocker delivered unchanged ($(printf '%q' "$old"))" \
+    "$([[ "$(cat "$rex_log")" == $'send -s ses1 -b blk1 Lane #42 (lane text, not PO): blocked: waiting for schema\nsend-key -s ses1 -b blk1 enter' ]] && echo 1 || echo 0)"
+  check "old single-line blocker consumed into .lane-signal-sent ($(printf '%q' "$old"))" \
+    "$([[ ! -e "$d5/.worktrees/42-slug/.lane-signal" && "$(cat "$d5/.worktrees/42-slug/.lane-signal-sent"; echo x)" == "${old}x" ]] && echo 1 || echo 0)"
+  rm -rf "$d5"
+done
+
+# A first line outside the vocabulary is invalid even if a later line is valid.
+d6="$(mktemp -d)"; mkdir -p "$d6/.worktrees/42-slug"
+lane_env "$d6" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
+printf 'recommendation: x\nblocked: y\n' > "$d6/.worktrees/42-slug/.lane-signal"
+rm -f "$rex_log"
+MOCK_TOPLEVEL="$d6/.worktrees/42-slug" bash "$HOOK" <<< ""
+check "only the first line is validated" \
+  "$(grep -qF 'Lane #42: blocked: lane stopped without a valid signal' "$rex_log" && echo 1 || echo 0)"
+rm -rf "$d6"
+
+# Handoff Final Summary uses only the first line.
+d7="$(mktemp -d)"; mkdir -p "$d7/.worktrees/42-slug"
+lane_env "$d7" 'REX_SESSION_ID=ses1\nFOREMAN_BLOCK=blk1\n'
+printf 'handoff: PR #9 ready\noption: ignored\n' > "$d7/.worktrees/42-slug/.lane-signal"
+printf '# Lane Notes\n' > "$d7/.worktrees/42-slug/.lane-notes.md"
+MOCK_TOPLEVEL="$d7/.worktrees/42-slug" bash "$HOOK" <<< ""
+check "handoff Final Summary has only the first line" \
+  "$(grep -qxF -- '- **Outcome:** handoff: PR #9 ready' "$d7/.worktrees/42-slug/.lane-notes.md" && echo 1 || echo 0)"
+rm -rf "$d7"
+
+# ------------------------------------------------------------------
+# #160 docs: lane.md documents the format, Plan checkboxes and the .lane-signal-sent rename
+
+LANE_DOC_160="$ROOT/docs/agents/lane.md"
+for line in 'blocked: Use execFile or spawn for rex send?' 'recommendation: execFile, simpler and no shell' \
+  'option: spawn with a stream' 'option: keep the old exec call'; do
+  check "lane.md has blocker example line: $line" "$(grep -qxF "$line" "$LANE_DOC_160" && echo 1 || echo 0)"
+done
+check "lane.md states the Plan is a checkbox list" \
+  "$(grep -q 'Plan.*- \[ \]' "$LANE_DOC_160" && echo 1 || echo 0)"
+check "lane.md documents the .lane-signal-sent rename for readers" \
+  "$(grep -q 'newest of `.lane-signal` and `.lane-signal-sent`' "$LANE_DOC_160" && echo 1 || echo 0)"
+
+check "GLOSSARY.md defines Structured Blocker" \
+  "$(grep -qi '^\*\*Structured Blocker\*\*:' "$ROOT/GLOSSARY.md" && echo 1 || echo 0)"
+check "GLOSSARY.md defines Old-Style Blocker" \
+  "$(grep -qi '^\*\*Old-Style Blocker\*\*:' "$ROOT/GLOSSARY.md" && echo 1 || echo 0)"
+
+# ------------------------------------------------------------------
 # Lane brief template: includes .lane-notes.md instructions
 
 brief="$(bash -c 'source "$1"; _lane_prompt 42' _ "$LANE_SH")"
